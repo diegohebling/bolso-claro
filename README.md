@@ -73,6 +73,11 @@ cd backend
   taxa de poupança, gastos por categoria e por dia, saldo por conta.
 - Importação de PDF com parser genérico (formatos PL/BR), detecção de
   duplicados, tela de revisão e regras que aprendem das correções.
+- Holerite: upload do PDF separa bruto, impostos/descontos detalhados
+  (ZUS, PIT, saúde, INSS, IRRF etc.) e líquido, com revisão editável
+  antes de salvar. Um registro por mês; reimportar atualiza sem
+  duplicar, e o salário líquido entra automaticamente nas contas do
+  mês (dashboard e projeções trabalham com o líquido).
 - Orçamentos mensais por categoria com alerta visual em 80% e 100%.
 - Objetivos (carro, computador etc.) com progresso, quanto economizar por
   mês para o prazo, projeção de quanto terá guardado até o fim do ano e

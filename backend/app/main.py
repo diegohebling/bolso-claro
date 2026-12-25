@@ -1,6 +1,8 @@
 import calendar
 import csv
+import hashlib
 import io
+import json
 import logging
 import math
 import os
@@ -18,8 +20,10 @@ from sqlalchemy.orm import Session as DBSession
 from .google_auth import google_client_id, verify_google_id_token
 from .categorize import DEFAULT_CATEGORIES, learned_pattern, normalize, suggest_category_name
 from .db import Base, engine, get_db
-from .models import Account, Budget, Category, CategoryRule, Goal, Session, Transaction, User
+from .models import (Account, Budget, Category, CategoryRule, Goal, Payslip,
+                     Session, Transaction, User)
 from .parser import dedupe_hash, parse_pdf
+from .payslip import parse_payslip_pdf
 from .rates import get_rates
 from .reports import build_pdf, build_xlsx
 from .security import hash_password, hash_token, new_token, verify_password
@@ -159,6 +163,21 @@ class ImportItem(BaseModel):
 class ImportConfirmIn(BaseModel):
     account_id: int
     items: list[ImportItem]
+
+
+class PayslipDeductionIn(BaseModel):
+    label: str
+    kind: str = "outros"  # imposto | previdencia | saude | poupanca | beneficio | outros
+    amount_cents: int = Field(ge=0)
+
+
+class PayslipIn(BaseModel):
+    month: str  # AAAA-MM
+    currency: str = "PLN"
+    gross_cents: int = Field(ge=0)
+    net_cents: int = Field(gt=0)
+    deductions: list[PayslipDeductionIn] = []
+    account_id: int | None = None
 
 
 # ---------- auth ----------
@@ -482,8 +501,13 @@ def dashboard(month: str = Query(default_factory=lambda: date.today().strftime("
     projected_expense = round(expense / elapsed * days_in_month) if expense else 0
 
     accounts = db.scalars(select(Account).where(Account.user_id == user.id)).all()
+    payslip = db.scalar(select(Payslip).where(
+        Payslip.user_id == user.id, Payslip.month == month))
     return {
         "month": month,
+        # Holerite do mes: contas mensais trabalham com o liquido,
+        # que ja entrou como lancamento de salario.
+        "payslip": payslip_out(payslip) if payslip else None,
         "income_cents": income,
         "expense_cents": expense,
         "result_cents": income - expense,
@@ -748,6 +772,173 @@ def import_confirm(data: ImportConfirmIn, user: User = Depends(current_user),
                     rule.category_id = item.category_id
     db.commit()
     return {"created": created, "skipped": skipped}
+
+
+# ---------- holerite ----------
+def payslip_out(p: Payslip):
+    try:
+        deductions = json.loads(p.deductions_json or "[]")
+    except ValueError:
+        deductions = []
+    return {
+        "id": p.id, "month": p.month, "currency": p.currency,
+        "gross_cents": p.gross_cents,
+        "total_deductions_cents": p.total_deductions_cents,
+        "net_cents": p.net_cents,
+        "deductions": deductions,
+        "taxes_cents": sum(d.get("amount_cents", 0) for d in deductions
+                           if d.get("kind") in ("imposto", "previdencia", "saude")),
+        "account_id": p.account_id,
+        "transaction_id": p.transaction_id,
+        "difference_cents": p.gross_cents - p.total_deductions_cents - p.net_cents,
+    }
+
+
+@app.post("/payslips/preview")
+async def payslip_preview(file: UploadFile = File(...),
+                          user: User = Depends(current_user),
+                          db: DBSession = Depends(get_db)):
+    if not (file.filename or "").lower().endswith(".pdf"):
+        raise HTTPException(422, "Envie o PDF do holerite")
+    content = await file.read()
+    try:
+        parsed = parse_payslip_pdf(content)  # em memoria, descartado
+    except Exception:
+        raise HTTPException(422, "Não consegui ler este PDF. Ele pode ser "
+                                 "imagem escaneada ou protegido por senha.")
+    existing = db.scalar(select(Payslip).where(
+        Payslip.user_id == user.id, Payslip.month == parsed["month"]))
+    parsed["already_saved"] = existing is not None
+    return parsed
+
+
+@app.get("/payslips")
+def list_payslips(user: User = Depends(current_user), db: DBSession = Depends(get_db)):
+    rows = db.scalars(select(Payslip).where(Payslip.user_id == user.id)
+                      .order_by(Payslip.month.desc())).all()
+    return [payslip_out(p) for p in rows]
+
+
+def _payslip_pay_date(month: str) -> date:
+    start, end = month_range(month)
+    last_day = date(end.year, end.month, 1).fromordinal(end.toordinal() - 1)
+    today = date.today()
+    if start <= today <= last_day:
+        return today
+    return last_day if last_day < today else start
+
+
+@app.post("/payslips")
+def save_payslip(data: PayslipIn, user: User = Depends(current_user),
+                 db: DBSession = Depends(get_db)):
+    """Salva o holerite revisado e lanca o salario liquido no mes.
+
+    Reimportar o mesmo mes atualiza o registro e o lancamento, sem
+    duplicar. Se ja existe entrada de salario no mes (ex.: veio do
+    extrato), reaproveita esse lancamento em vez de criar outro."""
+    start, end = month_range(data.month)  # valida AAAA-MM
+    if data.currency not in ("PLN", "BRL", "EUR", "USD"):
+        raise HTTPException(422, "Moeda deve ser PLN, BRL, EUR ou USD")
+    account = None
+    if data.account_id:
+        account = own_account(db, user, data.account_id)
+    else:
+        account = db.scalar(select(Account).where(
+            Account.user_id == user.id).order_by(Account.id))
+    if account is None:
+        raise HTTPException(422, "Crie uma conta antes de salvar o holerite")
+
+    deductions = [d.model_dump() for d in data.deductions
+                  if d.amount_cents > 0 and d.label.strip()]
+    detailed_sum = sum(d["amount_cents"] for d in deductions)
+    total_deductions = max(data.gross_cents - data.net_cents, 0) \
+        if data.gross_cents else detailed_sum
+    if total_deductions - detailed_sum > 1:
+        deductions.append({"label": "Outros descontos", "kind": "outros",
+                           "amount_cents": total_deductions - detailed_sum})
+
+    payslip = db.scalar(select(Payslip).where(
+        Payslip.user_id == user.id, Payslip.month == data.month))
+    created = payslip is None
+    if created:
+        payslip = Payslip(user_id=user.id, month=data.month)
+        db.add(payslip)
+    payslip.currency = data.currency
+    payslip.gross_cents = data.gross_cents
+    payslip.total_deductions_cents = total_deductions
+    payslip.net_cents = data.net_cents
+    payslip.deductions_json = json.dumps(deductions, ensure_ascii=False)
+    payslip.account_id = account.id
+    db.flush()
+
+    category = db.scalar(select(Category).where(
+        Category.user_id == user.id, Category.name == "Salário",
+        Category.kind == "entrada"))
+    if category is None:
+        category = Category(user_id=user.id, name="Salário", kind="entrada")
+        db.add(category)
+        db.flush()
+
+    tx = db.get(Transaction, payslip.transaction_id) \
+        if payslip.transaction_id else None
+    if tx is not None and tx.user_id != user.id:
+        tx = None
+    reused = False
+    if tx is None:
+        # Entrada de salario ja existente no mes: reaproveita.
+        candidates = db.scalars(select(Transaction).where(
+            Transaction.user_id == user.id, Transaction.kind == "entrada",
+            Transaction.date >= start, Transaction.date < end)).all()
+        for cand in candidates:
+            desc = normalize(cand.description or "")
+            if cand.category_id == category.id or any(
+                    w in desc for w in ("salario", "wynagrodzenie",
+                                        "pensja", "payroll")):
+                tx = cand
+                reused = True
+                break
+    if tx is None:
+        tx = Transaction(user_id=user.id, account_id=account.id,
+                         category_id=category.id, kind="entrada",
+                         amount_cents=data.net_cents,
+                         date=_payslip_pay_date(data.month),
+                         description=f"Salário líquido {data.month}",
+                         source="holerite")
+        db.add(tx)
+    else:
+        tx.account_id = account.id
+        tx.category_id = category.id
+        tx.kind = "entrada"
+        tx.amount_cents = data.net_cents
+        if not (start <= tx.date < end):
+            tx.date = _payslip_pay_date(data.month)
+        tx.description = f"Salário líquido {data.month}"
+        tx.source = "holerite"
+    tx.dedupe_hash = hashlib.sha256(
+        f"holerite|{user.id}|{data.month}".encode()).hexdigest()
+    db.flush()
+    payslip.transaction_id = tx.id
+    db.commit()
+    db.refresh(payslip)
+    result = payslip_out(payslip)
+    result["created"] = created
+    result["transaction_reused"] = reused
+    return result
+
+
+@app.delete("/payslips/{payslip_id}")
+def delete_payslip(payslip_id: int, user: User = Depends(current_user),
+                   db: DBSession = Depends(get_db)):
+    payslip = db.get(Payslip, payslip_id)
+    if payslip is None or payslip.user_id != user.id:
+        raise HTTPException(404, "Holerite não encontrado")
+    tx = db.get(Transaction, payslip.transaction_id) \
+        if payslip.transaction_id else None
+    db.delete(payslip)
+    if tx is not None and tx.user_id == user.id and tx.source == "holerite":
+        db.delete(tx)
+    db.commit()
+    return {"ok": True}
 
 
 # ---------- exportacao ----------

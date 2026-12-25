@@ -347,3 +347,137 @@ def test_regua_objetivo_aporte_considera_reserva(client):
     assert goal["remaining_cents"] == 2400000
     for months, expected in [(1, 2400000), (6, 400000), (12, 200000), (60, 40000)]:
         assert math.ceil(goal["remaining_cents"] / months) == expected
+
+
+def _pdf_bytes(lines):
+    import io
+    from reportlab.pdfgen import canvas
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf)
+    y = 800
+    for line in lines:
+        c.drawString(40, y, line)
+        y -= 18
+    c.showPage()
+    c.save()
+    return buf.getvalue()
+
+
+HOLERITE_PL = [
+    "Pasek wynagrodzenia za miesiac grudzien 2026",
+    "Wynagrodzenie zasadnicze 10 000,00 PLN",
+    "Premia 1 000,00 PLN",
+    "Wynagrodzenie brutto 11 000,00 PLN",
+    "Skladka emerytalna 9,76% 1 073,60 PLN",
+    "Skladka rentowa 1,50% 165,00 PLN",
+    "Skladka chorobowa 2,45% 269,50 PLN",
+    "Skladka zdrowotna 854,00 PLN",
+    "Zaliczka na podatek dochodowy 843,00 PLN",
+    "PPK 220,00 PLN",
+    "Do wyplaty 7 574,90 PLN",
+]
+
+HOLERITE_BR = [
+    "Holerite - Competencia 11/2026",
+    "Salario base 5.000,00",
+    "INSS 11% 550,00",
+    "IRRF 350,00",
+    "Vale transporte 300,00",
+    "FGTS 400,00",
+    "Total de vencimentos 5.000,00",
+    "Total de descontos 1.200,00",
+    "Valor liquido 3.800,00",
+]
+
+
+def test_holerite_pl_preview_separa_impostos_e_liquido(client):
+    r = client.post("/auth/register", json={"email": "holerite-pl@teste.pl",
+                                            "password": "senha-forte-2"})
+    headers = {"Authorization": f"Bearer {r.json()['token']}"}
+    data = client.post("/payslips/preview", headers=headers, files={
+        "file": ("holerite.pdf", _pdf_bytes(HOLERITE_PL), "application/pdf")}).json()
+    assert data["month"] == "2026-12"
+    assert data["currency"] == "PLN"
+    assert data["gross_cents"] == 1100000
+    assert data["net_cents"] == 757490
+    assert data["total_deductions_cents"] == 342510
+    labels = {d["label"]: d["amount_cents"] for d in data["deductions"]}
+    assert labels["ZUS emerytalna (aposentadoria)"] == 107360
+    assert labels["Saúde (NFZ)"] == 85400
+    assert labels["Imposto de renda (PIT)"] == 84300
+    assert sum(labels.values()) == 342510
+
+
+def test_holerite_br_preview(client):
+    r = client.post("/auth/register", json={"email": "holerite-br@teste.pl",
+                                            "password": "senha-forte-3"})
+    headers = {"Authorization": f"Bearer {r.json()['token']}"}
+    data = client.post("/payslips/preview", headers=headers, files={
+        "file": ("holerite.pdf", _pdf_bytes(HOLERITE_BR), "application/pdf")}).json()
+    assert data["month"] == "2026-11"
+    assert data["currency"] == "BRL"
+    assert data["gross_cents"] == 500000
+    assert data["net_cents"] == 380000
+    labels = {d["label"]: d["amount_cents"] for d in data["deductions"]}
+    assert labels == {"INSS": 55000, "Imposto de renda (IRRF)": 35000,
+                      "Vale-transporte": 30000}  # FGTS nao e desconto
+
+
+def test_holerite_salva_liquido_sem_duplicar_mes(client):
+    r = client.post("/auth/register", json={"email": "holerite-save@teste.pl",
+                                            "password": "senha-forte-4"})
+    headers = {"Authorization": f"Bearer {r.json()['token']}"}
+    account = client.get("/accounts", headers=headers).json()[0]
+    payload = {
+        "month": "2026-12", "currency": "PLN", "gross_cents": 1100000,
+        "net_cents": 757490, "account_id": account["id"],
+        "deductions": [
+            {"label": "ZUS emerytalna (aposentadoria)", "kind": "previdencia",
+             "amount_cents": 107360},
+            {"label": "Imposto de renda (PIT)", "kind": "imposto",
+             "amount_cents": 84300},
+        ],
+    }
+    saved = client.post("/payslips", headers=headers, json=payload).json()
+    assert saved["created"] is True
+    assert saved["total_deductions_cents"] == 342510
+    # Detalhe incompleto fecha com Outros descontos.
+    assert sum(d["amount_cents"] for d in saved["deductions"]) == 342510
+    dash = client.get("/dashboard?month=2026-12", headers=headers).json()
+    assert dash["income_cents"] == 757490  # contas usam o liquido
+    assert dash["payslip"]["net_cents"] == 757490
+    assert dash["payslip"]["gross_cents"] == 1100000
+
+    # Reimportar o mesmo mes atualiza, nao duplica lancamento.
+    payload["net_cents"] = 760000
+    again = client.post("/payslips", headers=headers, json=payload).json()
+    assert again["created"] is False
+    txs = client.get("/transactions?month=2026-12", headers=headers).json()
+    assert len(txs) == 1 and txs[0]["amount_cents"] == 760000
+    assert txs[0]["source"] == "holerite"
+    assert len(client.get("/payslips", headers=headers).json()) == 1
+
+    # Isolamento: outro usuario nao ve o holerite.
+    r2 = client.post("/auth/register", json={"email": "holerite-iso@teste.pl",
+                                             "password": "senha-forte-5"})
+    h2 = {"Authorization": f"Bearer {r2.json()['token']}"}
+    assert client.get("/payslips", headers=h2).json() == []
+    assert client.delete(f"/payslips/{saved['id']}", headers=h2).status_code == 404
+
+
+def test_holerite_reaproveita_salario_do_extrato(client):
+    r = client.post("/auth/register", json={"email": "holerite-reuse@teste.pl",
+                                            "password": "senha-forte-6"})
+    headers = {"Authorization": f"Bearer {r.json()['token']}"}
+    account = client.get("/accounts", headers=headers).json()[0]
+    cats = {c["name"]: c["id"] for c in client.get("/categories", headers=headers).json()}
+    client.post("/transactions", headers=headers, json={
+        "account_id": account["id"], "category_id": cats["Salário"],
+        "kind": "entrada", "amount_cents": 757490, "date": "2026-12-10",
+        "description": "Wynagrodzenie"})
+    saved = client.post("/payslips", headers=headers, json={
+        "month": "2026-12", "currency": "PLN", "gross_cents": 1100000,
+        "net_cents": 757490, "account_id": account["id"], "deductions": []}).json()
+    assert saved["transaction_reused"] is True
+    txs = client.get("/transactions?month=2026-12", headers=headers).json()
+    assert len(txs) == 1  # sem duplicar a entrada do salario

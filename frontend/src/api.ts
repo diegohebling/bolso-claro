@@ -85,8 +85,24 @@ export interface Transaction {
   id: number; account_id: number; to_account_id: number | null; category_id: number | null;
   kind: string; amount_cents: number; date: string; description: string; source: string;
 }
+export interface PayslipDeduction { label: string; kind: string; amount_cents: number }
+export interface Payslip {
+  id: number; month: string; currency: string;
+  gross_cents: number; total_deductions_cents: number; net_cents: number;
+  deductions: PayslipDeduction[]; taxes_cents: number;
+  account_id: number | null; transaction_id: number | null;
+  difference_cents: number;
+}
+export interface PayslipPreview {
+  month: string; currency: string;
+  gross_cents: number; net_cents: number; total_deductions_cents: number;
+  deductions: PayslipDeduction[];
+  earnings: { label: string; amount_cents: number }[];
+  warnings: string[]; already_saved: boolean;
+}
 export interface Dashboard {
-  month: string; income_cents: number; expense_cents: number; result_cents: number;
+  month: string; payslip: Payslip | null;
+  income_cents: number; expense_cents: number; result_cents: number;
   projected_expense_cents: number; projected_result_cents: number;
   daily_average_expense_cents: number; savings_rate_percent: number | null;
   by_category: { category: string; amount_cents: number }[];

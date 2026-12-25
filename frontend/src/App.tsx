@@ -2,7 +2,8 @@ import { createContext, useContext, useEffect, useRef, useState } from "react";
 import {
   api, clearToken, download, fmtMoney, getToken, setToken, toCents,
   type Account, type Budget, type Category, type Dashboard,
-  type Goal, type ImportItem, type Rates, type Transaction,
+  type Goal, type ImportItem, type Payslip, type PayslipPreview,
+  type Rates, type Transaction,
 } from "./api";
 import {
   CURRENCIES, LANGS, localeOf, translator,
@@ -50,7 +51,7 @@ function Selectors() {
   );
 }
 
-type Page = "dashboard" | "lancamentos" | "importar" | "orcamentos" | "objetivos";
+type Page = "dashboard" | "lancamentos" | "importar" | "holerite" | "orcamentos" | "objetivos";
 
 const thisMonth = () => new Date().toISOString().slice(0, 7);
 const today = () => new Date().toISOString().slice(0, 10);
@@ -114,7 +115,8 @@ function Shell() {
       </header>
       <nav>
         {([["dashboard", t("dashboard")], ["lancamentos", t("transactions")],
-           ["importar", t("importPdf")], ["orcamentos", t("budgets")],
+           ["importar", t("importPdf")], ["holerite", t("payslip")],
+           ["orcamentos", t("budgets")],
            ["objetivos", t("goals")]] as [Page, string][]).map(
           ([p, label]) => (
             <button key={p} className={page === p ? "active" : ""} onClick={() => setPage(p)}>
@@ -126,6 +128,7 @@ function Shell() {
         {page === "dashboard" && <DashboardPage month={month} />}
         {page === "lancamentos" && <TransactionsPage month={month} />}
         {page === "importar" && <ImportPage />}
+        {page === "holerite" && <PayslipPage />}
         {page === "orcamentos" && <BudgetsPage month={month} />}
         {page === "objetivos" && <GoalsPage />}
       </main>
@@ -287,7 +290,7 @@ function Login({ onDone }: { onDone: () => void }) {
   );
 }
 
-function Bars({ items }: { items: { label: string; value: number }[] }) {
+function Bars({ items, currency = "PLN" }: { items: { label: string; value: number }[]; currency?: string }) {
   const { money } = usePrefs();
   const max = Math.max(...items.map((i) => i.value), 1);
   return (
@@ -298,7 +301,7 @@ function Bars({ items }: { items: { label: string; value: number }[] }) {
           <div className="bar-track">
             <div className="bar-fill" style={{ width: `${(i.value / max) * 100}%` }} />
           </div>
-          <span className="bar-value">{money(i.value)}</span>
+          <span className="bar-value">{money(i.value, currency)}</span>
         </div>
       ))}
     </div>
@@ -335,6 +338,26 @@ function DashboardPage({ month }: { month: string }) {
           <div key={a.id} className="card"><span>{a.name}</span><strong>{money(a.balance_cents, a.currency)}</strong></div>
         ))}
       </div>
+      {data.payslip && (
+        <>
+          <h2>{t("payslipTitle")} · {data.payslip.month}</h2>
+          <div className="cards">
+            <div className="card"><span>{t("payslipGross")}</span>
+              <strong>{money(data.payslip.gross_cents, data.payslip.currency)}</strong></div>
+            <div className="card"><span>{t("payslipTotalDeductions")}</span>
+              <strong className="neg">{money(data.payslip.total_deductions_cents, data.payslip.currency)}</strong></div>
+            <div className="card"><span>{t("payslipTaxes")}</span>
+              <strong className="neg">{money(data.payslip.taxes_cents, data.payslip.currency)}</strong></div>
+            <div className="card"><span>{t("payslipNet")}</span>
+              <strong className="pos">{money(data.payslip.net_cents, data.payslip.currency)}</strong></div>
+          </div>
+          {data.payslip.deductions.length > 0 && (
+            <Bars currency={data.payslip.currency}
+              items={data.payslip.deductions.map((d) => ({
+                label: d.label, value: d.amount_cents }))} />
+          )}
+        </>
+      )}
       <h2>{t("byCategory")}</h2>
       {data.by_category.length
         ? <Bars items={data.by_category.map((c) => ({ label: c.category, value: c.amount_cents }))} />
@@ -688,6 +711,189 @@ function GoalsPage() {
         }} />
       ))}
       {!goals.length && <p>{t("noGoals")}</p>}
+    </section>
+  );
+}
+
+const centsInput = (cents: number) => (cents / 100).toFixed(2).replace(".", ",");
+
+function PayslipPage() {
+  const { t, money } = usePrefs();
+  const { accounts } = useAccountsCategories();
+  const [history, setHistory] = useState<Payslip[]>([]);
+  const [preview, setPreview] = useState<PayslipPreview | null>(null);
+  const [form, setForm] = useState({ month: thisMonth(), currency: "PLN",
+                                     gross: "", net: "", account_id: 0 });
+  const [deductions, setDeductions] = useState<
+    { label: string; kind: string; amount: string }[]>([]);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const load = () => api<Payslip[]>("/payslips").then(setHistory).catch(() => {});
+  useEffect(() => { load(); }, []);
+
+  async function upload(file: File) {
+    setError(""); setMessage(""); setBusy(true);
+    const formData = new FormData();
+    formData.append("file", file);
+    try {
+      const data = await api<PayslipPreview>("/payslips/preview",
+        { method: "POST", body: formData });
+      setPreview(data);
+      setForm({ month: data.month, currency: data.currency,
+                gross: centsInput(data.gross_cents),
+                net: centsInput(data.net_cents), account_id: 0 });
+      setDeductions(data.deductions.map((d) => ({
+        label: d.label, kind: d.kind, amount: centsInput(d.amount_cents) })));
+    } catch (err) { setError(err instanceof Error ? err.message : "Erro"); }
+    finally { setBusy(false); }
+  }
+
+  const grossCents = toCents(form.gross);
+  const netCents = toCents(form.net);
+  const deductionsCents = deductions.reduce((sum, d) => sum + toCents(d.amount), 0);
+  const balances = Math.abs(grossCents - deductionsCents - netCents) <= 1;
+
+  async function save() {
+    setError(""); setMessage(""); setBusy(true);
+    try {
+      await api<Payslip>("/payslips", { method: "POST", body: JSON.stringify({
+        month: form.month, currency: form.currency,
+        gross_cents: grossCents, net_cents: netCents,
+        account_id: form.account_id || accounts[0]?.id || null,
+        deductions: deductions.map((d) => ({
+          label: d.label, kind: d.kind, amount_cents: toCents(d.amount) })),
+      })});
+      setMessage(t("payslipSaved"));
+      setPreview(null); setDeductions([]);
+      load();
+    } catch (err) { setError(err instanceof Error ? err.message : "Erro"); }
+    finally { setBusy(false); }
+  }
+
+  return (
+    <section>
+      <h2>{t("payslipTitle")}</h2>
+      <p>{t("payslipText")}</p>
+      <div className="row-form">
+        <label>{t("payslipUpload")}{" "}
+          <input type="file" accept="application/pdf" disabled={busy}
+                 onChange={(e) => e.target.files?.[0] && upload(e.target.files[0])} />
+        </label>
+      </div>
+      {message && <p className="ok">{message}</p>}
+      {error && <p className="error">{error}</p>}
+      {preview && (
+        <div className="budget">
+          <h2>{t("payslipReview")}</h2>
+          {preview.already_saved && <p className="ok">{t("payslipAlready")}</p>}
+          {preview.warnings.map((w) => <p key={w} className="error">{w}</p>)}
+          <div className="row-form">
+            <label>{t("payslipMonth")}{" "}
+              <input type="month" value={form.month}
+                     onChange={(e) => setForm({ ...form, month: e.target.value })} />
+            </label>
+            <label>{t("currency")}{" "}
+              <select value={form.currency}
+                      onChange={(e) => setForm({ ...form, currency: e.target.value })}>
+                {["PLN", "BRL", "EUR", "USD"].map((c) =>
+                  <option key={c} value={c}>{c}</option>)}
+              </select>
+            </label>
+            <label>{t("accountPh")}{" "}
+              <select value={form.account_id}
+                      onChange={(e) => setForm({ ...form, account_id: Number(e.target.value) })}>
+                <option value={0}>{accounts[0]?.name ?? t("accountPh")}</option>
+                {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+              </select>
+            </label>
+          </div>
+          <div className="row-form">
+            <label>{t("payslipGross")}{" "}
+              <input inputMode="decimal" value={form.gross}
+                     onChange={(e) => setForm({ ...form, gross: e.target.value })} />
+            </label>
+            <label>{t("payslipNet")}{" "}
+              <input inputMode="decimal" value={form.net}
+                     onChange={(e) => setForm({ ...form, net: e.target.value })} />
+            </label>
+          </div>
+          <h2>{t("payslipDeductions")}</h2>
+          <table>
+            <thead><tr><th>{t("deductionLabel")}</th><th>{t("deductionKind")}</th>
+              <th>{t("amount")}</th><th /></tr></thead>
+            <tbody>
+              {deductions.map((d, idx) => (
+                <tr key={idx}>
+                  <td><input value={d.label} onChange={(e) => {
+                    const next = [...deductions];
+                    next[idx] = { ...d, label: e.target.value };
+                    setDeductions(next);
+                  }} /></td>
+                  <td>
+                    <select value={d.kind} onChange={(e) => {
+                      const next = [...deductions];
+                      next[idx] = { ...d, kind: e.target.value };
+                      setDeductions(next);
+                    }}>
+                      {["imposto", "previdencia", "saude", "poupanca",
+                        "beneficio", "outros"].map((k) =>
+                        <option key={k} value={k}>{k}</option>)}
+                    </select>
+                  </td>
+                  <td><input inputMode="decimal" value={d.amount} onChange={(e) => {
+                    const next = [...deductions];
+                    next[idx] = { ...d, amount: e.target.value };
+                    setDeductions(next);
+                  }} /></td>
+                  <td><button type="button" className="ghost" onClick={() =>
+                    setDeductions(deductions.filter((_, i) => i !== idx))}>
+                    {t("delete")}</button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p>
+            <button type="button" className="ghost" onClick={() =>
+              setDeductions([...deductions,
+                { label: "", kind: "outros", amount: "" }])}>
+              {t("payslipAddDeduction")}</button>
+          </p>
+          <div className="cards">
+            <div className="card"><span>{t("payslipGross")}</span>
+              <strong>{money(grossCents, form.currency)}</strong></div>
+            <div className="card"><span>{t("payslipTotalDeductions")}</span>
+              <strong className="neg">{money(deductionsCents, form.currency)}</strong></div>
+            <div className="card"><span>{t("payslipNet")}</span>
+              <strong className="pos">{money(netCents, form.currency)}</strong></div>
+          </div>
+          <p className={balances ? "ok" : "error"}>
+            {balances ? t("payslipCheckOk") : t("payslipCheckBad")}</p>
+          <button type="button" disabled={busy || netCents <= 0} onClick={save}>
+            {t("payslipSave")}</button>
+        </div>
+      )}
+      <h2>{t("payslipHistory")}</h2>
+      {history.map((p) => (
+        <div key={p.id} className="budget">
+          <div className="budget-head">
+            <strong>{p.month}</strong>
+            <span>{t("payslipGross")} {money(p.gross_cents, p.currency)} ·{" "}
+              {t("payslipTotalDeductions")}{" "}
+              {money(p.total_deductions_cents, p.currency)} ·{" "}
+              {t("payslipNet")} <strong>{money(p.net_cents, p.currency)}</strong></span>
+          </div>
+          {p.deductions.length > 0 && (
+            <Bars currency={p.currency} items={p.deductions.map((d) => ({
+              label: d.label, value: d.amount_cents }))} />
+          )}
+          <p><button className="ghost" onClick={async () => {
+            await api(`/payslips/${p.id}`, { method: "DELETE" }); load();
+          }}>{t("delete")}</button></p>
+        </div>
+      ))}
+      {!history.length && <p>{t("payslipNone")}</p>}
     </section>
   );
 }

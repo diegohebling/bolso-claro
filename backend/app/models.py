@@ -1,6 +1,6 @@
 from datetime import date, datetime, timezone
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
@@ -83,6 +83,31 @@ class Goal(Base):
     saved_cents: Mapped[int] = mapped_column(Integer, default=0)
     deadline: Mapped[date | None] = mapped_column(Date, nullable=True)
     currency: Mapped[str] = mapped_column(String(3), default="PLN")
+
+
+class Payslip(Base):
+    """Holerite mensal: bruto, impostos/descontos detalhados e liquido.
+
+    Um por usuario/mes (reimportar atualiza, nao duplica). O liquido
+    vira lancamento de entrada salario no mes, ligado aqui."""
+    __tablename__ = "payslips"
+    __table_args__ = (UniqueConstraint("user_id", "month"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    month: Mapped[str] = mapped_column(String(7), index=True)  # AAAA-MM
+    currency: Mapped[str] = mapped_column(String(3), default="PLN")
+    gross_cents: Mapped[int] = mapped_column(Integer, default=0)
+    total_deductions_cents: Mapped[int] = mapped_column(Integer, default=0)
+    net_cents: Mapped[int] = mapped_column(Integer, default=0)
+    # JSON: [{"label": ..., "kind": imposto|previdencia|saude|..., "amount_cents": ...}]
+    deductions_json: Mapped[str] = mapped_column(Text, default="[]")
+    account_id: Mapped[int | None] = mapped_column(
+        ForeignKey("accounts.id"), nullable=True)
+    transaction_id: Mapped[int | None] = mapped_column(
+        ForeignKey("transactions.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=now, onupdate=now)
 
 
 class CategoryRule(Base):
