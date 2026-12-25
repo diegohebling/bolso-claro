@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  api, download, fmt, getToken, toCents,
+  api, clearToken, download, fmt, getToken, setToken, toCents,
   type Account, type Budget, type Category, type Dashboard,
   type Goal, type ImportItem, type Transaction,
 } from "./api";
@@ -17,7 +17,7 @@ export default function App() {
     if (!getToken()) return;
     api<{ email: string }>("/me")
       .then((me) => { setEmail(me.email); setLogged(true); })
-      .catch(() => { localStorage.removeItem("bolso_token"); setLogged(false); });
+      .catch(() => { clearToken(); setLogged(false); });
   }, [logged]);
   const [page, setPage] = useState<Page>("dashboard");
   const [month, setMonth] = useState(thisMonth());
@@ -32,7 +32,7 @@ export default function App() {
         {email && <span className="who">{email}</span>}
         <button className="ghost" onClick={async () => {
           try { await api("/auth/logout", { method: "POST" }); } catch { /* sessao ja invalida */ }
-          localStorage.removeItem("bolso_token"); setEmail(""); setLogged(false);
+          clearToken(); setEmail(""); setLogged(false);
         }}>
           Sair
         </button>
@@ -66,6 +66,9 @@ declare global {
           initialize: (opts: {
             client_id: string;
             callback: (resp: { credential: string }) => void;
+            error_callback?: (err: { type?: string }) => void;
+            auto_select?: boolean;
+            cancel_on_tap_outside?: boolean;
           }) => void;
           renderButton: (el: HTMLElement, opts: Record<string, unknown>) => void;
         };
@@ -79,6 +82,8 @@ function Login({ onDone }: { onDone: () => void }) {
   const [password, setPassword] = useState("");
   const [register, setRegister] = useState(false);
   const [error, setError] = useState("");
+  const [status, setStatus] = useState("Acordando o servidor… pode levar até 1 minuto na primeira vez.");
+  const [busy, setBusy] = useState(false);
   const [googleEnabled, setGoogleEnabled] = useState<boolean | null>(null);
   const googleBtn = useRef<HTMLDivElement>(null);
 
@@ -89,30 +94,39 @@ function Login({ onDone }: { onDone: () => void }) {
     api<{ google_enabled: boolean; google_client_id: string | null }>("/auth/config")
       .then((cfg) => {
         if (cancelled) return;
+        setStatus("");
         setGoogleEnabled(cfg.google_enabled);
         if (!cfg.google_enabled || !cfg.google_client_id) return;
         const start = () => {
           if (cancelled || !window.google || !googleBtn.current) return;
           window.google.accounts.id.initialize({
             client_id: cfg.google_client_id as string,
+            auto_select: false,
+            cancel_on_tap_outside: true,
+            error_callback: () => setError(
+              "O login do Google não abriu neste navegador. " +
+              "Use email e senha abaixo, ou abra o site no Safari/Chrome."),
             callback: async (resp) => {
               setError("");
+              setStatus("Entrando com o Google…");
               try {
                 const data = await api<{ token: string }>("/auth/google", {
                   method: "POST",
                   body: JSON.stringify({ credential: resp.credential }),
                 });
-                localStorage.setItem("bolso_token", data.token);
+                setToken(data.token);
                 onDone();
               } catch (err) {
+                setStatus("");
                 setError(err instanceof Error ? err.message : "Erro no login com Google");
               }
             },
           });
+          googleBtn.current.innerHTML = "";
           window.google.accounts.id.renderButton(googleBtn.current, {
             type: "standard", theme: "filled_blue", size: "large",
             text: "continue_with", shape: "rectangular", locale: "pt-BR",
-            width: 320,
+            width: Math.min(320, window.innerWidth - 96),
           });
         };
         if (window.google) { start(); return; }
@@ -123,21 +137,42 @@ function Login({ onDone }: { onDone: () => void }) {
         script.onerror = () => setError("Não consegui carregar o login do Google");
         document.head.appendChild(script);
       })
-      .catch(() => { if (!cancelled) setGoogleEnabled(false); });
+      .catch(() => {
+        if (cancelled) return;
+        setGoogleEnabled(false);
+        setStatus("");
+        setError("Servidor demorou para responder. Aguarde um pouco e recarregue a página, " +
+                 "ou tente entrar com email e senha abaixo.");
+      });
     return () => { cancelled = true; };
   }, [onDone]);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setError("");
+    const cleanEmail = email.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setError("Digite um email válido, por exemplo nome@gmail.com.");
+      return;
+    }
+    if (password.length < 8) {
+      setError("A senha precisa ter pelo menos 8 caracteres.");
+      return;
+    }
+    setBusy(true);
+    setStatus(register ? "Criando sua conta…" : "Entrando…");
     try {
       const data = await api<{ token: string }>(register ? "/auth/register" : "/auth/login", {
-        method: "POST", body: JSON.stringify({ email, password }),
+        method: "POST", body: JSON.stringify({ email: cleanEmail, password }),
       });
-      localStorage.setItem("bolso_token", data.token);
+      setToken(data.token);
+      setStatus("Conta pronta. Abrindo seu painel…");
       onDone();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Erro inesperado");
+      setStatus("");
+      setError(err instanceof Error ? err.message : "Erro inesperado. Tente de novo.");
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -153,15 +188,22 @@ function Login({ onDone }: { onDone: () => void }) {
         )}
       </div>
       <div className="login-divider"><span>ou com email e senha</span></div>
-      <form onSubmit={submit}>
-        <input type="email" placeholder="Email" value={email} required
+      {status && <p className="login-status" role="status">{status}</p>}
+      {error && <p className="error login-error" role="alert">{error}</p>}
+      <form onSubmit={submit} noValidate>
+        <input type="email" inputMode="email" autoComplete="email"
+               placeholder="Email" value={email}
                onChange={(e) => setEmail(e.target.value)} />
         <input type="password" placeholder="Senha (mínimo 8 caracteres)" value={password}
-               required minLength={8} onChange={(e) => setPassword(e.target.value)} />
-        {error && <p className="error">{error}</p>}
-        <button type="submit">{register ? "Criar conta" : "Entrar"}</button>
+               autoComplete={register ? "new-password" : "current-password"}
+               onChange={(e) => setPassword(e.target.value)} />
+        <button type="submit" disabled={busy}>
+          {busy ? (register ? "Criando conta…" : "Entrando…")
+                : (register ? "Criar conta" : "Entrar")}
+        </button>
       </form>
-      <button className="ghost" onClick={() => setRegister(!register)}>
+      <button type="button" className="ghost" disabled={busy}
+              onClick={() => { setRegister(!register); setError(""); setStatus(""); }}>
         {register ? "Já tenho conta" : "Criar conta nova"}
       </button>
     </div>

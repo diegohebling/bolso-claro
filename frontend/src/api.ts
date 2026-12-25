@@ -1,7 +1,17 @@
 const BASE = "/api";
 
+let memoryToken: string | null = null;
 export function getToken(): string | null {
-  return localStorage.getItem("bolso_token");
+  try { return localStorage.getItem("bolso_token") || memoryToken; }
+  catch { return memoryToken; }
+}
+export function setToken(token: string) {
+  memoryToken = token;
+  try { localStorage.setItem("bolso_token", token); } catch { /* webview sem storage */ }
+}
+export function clearToken() {
+  memoryToken = null;
+  try { localStorage.removeItem("bolso_token"); } catch { /* idem */ }
 }
 
 export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -11,10 +21,22 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
   if (options.body && !(options.body instanceof FormData)) {
     headers["Content-Type"] = "application/json";
   }
-  const res = await fetch(`${BASE}${path}`, { ...options, headers });
+  let res: Response;
+  try {
+    res = await fetch(`${BASE}${path}`, {
+      ...options, headers,
+      signal: options.signal ?? AbortSignal.timeout(90000),
+    });
+  } catch {
+    throw new Error("Não consegui falar com o servidor. Ele pode estar acordando " +
+      "(plano gratuito leva até 1 minuto). Aguarde e toque de novo.");
+  }
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
-    throw new Error(data.detail || `Erro ${res.status}`);
+    const detail = Array.isArray(data.detail)
+      ? data.detail.map((d: { msg?: string }) => d.msg || "").filter(Boolean).join("; ")
+      : data.detail;
+    throw new Error(detail || `Erro ${res.status}. Tente de novo.`);
   }
   return res.json() as Promise<T>;
 }

@@ -102,3 +102,12 @@ tr.dup { opacity: 0.5; }
                  font-size: 13px; margin: 14px 0 4px; }
 .login-divider::before, .login-divider::after { content: ""; flex: 1;
   border-top: 1px solid #24506e; }
+
+.login p.error, .login-error { color: #fff; background: #8f1d17; border: 1px solid #ff8a80;
+  border-radius: 8px; padding: 10px 12px; font-size: 15px; text-align: left; }
+.login-status { color: #ffe1a8; font-size: 15px; }
+.login input { font-size: 16px; }
+.login button[type="submit"]:disabled { opacity: .65; }
+@media (max-width: 480px) {
+  .login { margin: 4vh 12px; padding: 24px 18px; }
+}
