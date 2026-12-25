@@ -715,18 +715,14 @@ function GoalsPage() {
   );
 }
 
-const centsInput = (cents: number) => (cents / 100).toFixed(2).replace(".", ",");
-
 function PayslipPage() {
   const { t, money } = usePrefs();
   const { accounts } = useAccountsCategories();
   const [history, setHistory] = useState<Payslip[]>([]);
   const [preview, setPreview] = useState<PayslipPreview | null>(null);
-  const [form, setForm] = useState({ month: thisMonth(), currency: "PLN",
-                                     gross: "", net: "", account_id: 0 });
-  const [deductions, setDeductions] = useState<
-    { label: string; kind: string; amount: string;
-      original_label?: string; description?: string }[]>([]);
+  // Somente mes e conta sao editaveis. Valores, impostos e descontos
+  // ficam exatamente como vieram do PDF, sem campos de edicao.
+  const [form, setForm] = useState({ month: thisMonth(), account_id: 0 });
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -742,36 +738,33 @@ function PayslipPage() {
       const data = await api<PayslipPreview>("/payslips/preview",
         { method: "POST", body: formData });
       setPreview(data);
-      setForm({ month: data.month, currency: data.currency,
-                gross: centsInput(data.gross_cents),
-                net: centsInput(data.net_cents), account_id: 0 });
-      setDeductions(data.deductions.map((d) => ({
-        label: d.label, kind: d.kind, amount: centsInput(d.amount_cents),
-        original_label: d.original_label, description: d.description })));
+      setForm({ month: data.month, account_id: 0 });
     } catch (err) { setError(err instanceof Error ? err.message : "Erro"); }
     finally { setBusy(false); }
   }
 
-  const grossCents = toCents(form.gross);
-  const netCents = toCents(form.net);
-  const deductionsCents = deductions.reduce((sum, d) => sum + toCents(d.amount), 0);
+  const grossCents = preview?.gross_cents ?? 0;
+  const netCents = preview?.net_cents ?? 0;
+  const deductionsCents = preview?.deductions.reduce(
+    (sum, d) => sum + d.amount_cents, 0) ?? 0;
   const balances = Math.abs(grossCents - deductionsCents - netCents) <= 1;
 
   async function save() {
+    if (!preview) return;
     setError(""); setMessage(""); setBusy(true);
     try {
       await api<Payslip>("/payslips", { method: "POST", body: JSON.stringify({
-        month: form.month, currency: form.currency,
-        gross_cents: grossCents, net_cents: netCents,
+        month: form.month, currency: preview.currency,
+        gross_cents: preview.gross_cents, net_cents: preview.net_cents,
         account_id: form.account_id || accounts[0]?.id || null,
-        deductions: deductions.map((d) => ({
-          label: d.label, kind: d.kind, amount_cents: toCents(d.amount),
+        deductions: preview.deductions.map((d) => ({
+          label: d.label, kind: d.kind, amount_cents: d.amount_cents,
           original_label: d.original_label ?? "",
           description: d.description ?? "" })),
-        earnings: preview?.earnings ?? [],
+        earnings: preview.earnings ?? [],
       })});
       setMessage(t("payslipSaved"));
-      setPreview(null); setDeductions([]);
+      setPreview(null);
       load();
     } catch (err) { setError(err instanceof Error ? err.message : "Erro"); }
     finally { setBusy(false); }
@@ -799,13 +792,7 @@ function PayslipPage() {
               <input type="month" value={form.month}
                      onChange={(e) => setForm({ ...form, month: e.target.value })} />
             </label>
-            <label>{t("currency")}{" "}
-              <select value={form.currency}
-                      onChange={(e) => setForm({ ...form, currency: e.target.value })}>
-                {["PLN", "BRL", "EUR", "USD"].map((c) =>
-                  <option key={c} value={c}>{c}</option>)}
-              </select>
-            </label>
+            <span className="readonly-field">{t("currency")}: <strong>{preview.currency}</strong></span>
             <label>{t("accountPh")}{" "}
               <select value={form.account_id}
                       onChange={(e) => setForm({ ...form, account_id: Number(e.target.value) })}>
@@ -814,16 +801,7 @@ function PayslipPage() {
               </select>
             </label>
           </div>
-          <div className="row-form">
-            <label>{t("payslipGross")}{" "}
-              <input inputMode="decimal" value={form.gross}
-                     onChange={(e) => setForm({ ...form, gross: e.target.value })} />
-            </label>
-            <label>{t("payslipNet")}{" "}
-              <input inputMode="decimal" value={form.net}
-                     onChange={(e) => setForm({ ...form, net: e.target.value })} />
-            </label>
-          </div>
+          <p className="readonly-note">{t("payslipReadonly")}</p>
           {preview.earnings.length > 0 && (<>
             <h2>{t("payslipEarnings")}</h2>
             <table><tbody>
@@ -832,7 +810,7 @@ function PayslipPage() {
                   <td><strong>{e.label}</strong>
                     {e.description && <div className="muted">{e.description}</div>}
                   </td>
-                  <td className="pos">{money(e.amount_cents, form.currency)}</td>
+                  <td className="pos amount-cell">{money(e.amount_cents, preview.currency)}</td>
                 </tr>
               ))}
             </tbody></table>
@@ -840,53 +818,28 @@ function PayslipPage() {
           <h2>{t("payslipDeductions")}</h2>
           <table>
             <thead><tr><th>{t("deductionLabel")}</th><th>{t("deductionKind")}</th>
-              <th>{t("amount")}</th><th /></tr></thead>
+              <th className="amount-cell">{t("amount")}</th></tr></thead>
             <tbody>
-              {deductions.map((d, idx) => (
+              {preview.deductions.map((d, idx) => (
                 <tr key={idx}>
-                  <td><input value={d.label} onChange={(e) => {
-                    const next = [...deductions];
-                    next[idx] = { ...d, label: e.target.value };
-                    setDeductions(next);
-                  }} />
-                  {d.description && <div className="muted">{d.description}</div>}
+                  <td><strong>{d.label}</strong>
+                    {d.original_label && d.original_label !== d.label &&
+                      <div className="muted">{d.original_label}</div>}
+                    {d.description && <div className="muted">{d.description}</div>}
                   </td>
-                  <td>
-                    <select value={d.kind} onChange={(e) => {
-                      const next = [...deductions];
-                      next[idx] = { ...d, kind: e.target.value };
-                      setDeductions(next);
-                    }}>
-                      {["imposto", "previdencia", "saude", "poupanca",
-                        "beneficio", "outros"].map((k) =>
-                        <option key={k} value={k}>{k}</option>)}
-                    </select>
-                  </td>
-                  <td><input inputMode="decimal" value={d.amount} onChange={(e) => {
-                    const next = [...deductions];
-                    next[idx] = { ...d, amount: e.target.value };
-                    setDeductions(next);
-                  }} /></td>
-                  <td><button type="button" className="ghost" onClick={() =>
-                    setDeductions(deductions.filter((_, i) => i !== idx))}>
-                    {t("delete")}</button></td>
+                  <td>{d.kind}</td>
+                  <td className="neg amount-cell">-{money(d.amount_cents, preview.currency)}</td>
                 </tr>
               ))}
             </tbody>
           </table>
-          <p>
-            <button type="button" className="ghost" onClick={() =>
-              setDeductions([...deductions,
-                { label: "", kind: "outros", amount: "" }])}>
-              {t("payslipAddDeduction")}</button>
-          </p>
           <div className="cards">
             <div className="card"><span>{t("payslipGross")}</span>
-              <strong>{money(grossCents, form.currency)}</strong></div>
+              <strong>{money(grossCents, preview.currency)}</strong></div>
             <div className="card"><span>{t("payslipTotalDeductions")}</span>
-              <strong className="neg">{money(deductionsCents, form.currency)}</strong></div>
+              <strong className="neg">{money(deductionsCents, preview.currency)}</strong></div>
             <div className="card"><span>{t("payslipNet")}</span>
-              <strong className="pos">{money(netCents, form.currency)}</strong></div>
+              <strong className="pos">{money(netCents, preview.currency)}</strong></div>
           </div>
           <p className={balances ? "ok" : "error"}>
             {balances ? t("payslipCheckOk") : t("payslipCheckBad")}</p>

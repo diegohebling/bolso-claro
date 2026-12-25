@@ -126,3 +126,8 @@ tr.dup { opacity: 0.5; }
 .muted { color: var(--muted); font-size: 12px; }
 .pos { color: #1a7f4b; }
 .neg { color: #b3261e; }
+
+.readonly-field { align-self: center; color: var(--muted); }
+.readonly-note { background: #f4f8fa; border: 1px solid var(--border);
+  border-radius: 8px; color: var(--muted); padding: 10px 12px; }
+.amount-cell { text-align: right; white-space: nowrap; }
