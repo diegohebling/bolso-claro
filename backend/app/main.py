@@ -1,6 +1,7 @@
 import calendar
 import csv
 import io
+import logging
 import math
 import os
 from datetime import date
@@ -234,13 +235,31 @@ def google_login(data: GoogleAuthIn, db: DBSession = Depends(get_db)):
         raise HTTPException(503, "Login com Google ainda não configurado")
     try:
         claims = verify_google_id_token(data.credential)
-    except Exception:
-        raise HTTPException(401, "Login com Google inválido ou expirado")
+    except Exception as exc:
+        # Registra a causa real no log do servidor e mostra em
+        # portugues simples, sem esconder erro de configuracao.
+        logging.getLogger("bolso-claro").exception(
+            "Falha ao verificar login Google: %s", exc)
+        msg = str(exc).lower()
+        if isinstance(exc, (ImportError, ModuleNotFoundError)):
+            raise HTTPException(500, "O servidor está sem uma peça do "
+                                "login do Google. Tente de novo em "
+                                "instantes ou entre com email e senha.")
+        if "expired" in msg or "too early" in msg or "clock" in msg:
+            raise HTTPException(401, "O login do Google expirou. "
+                                "Toque em Continuar com o Google de novo.")
+        if "audience" in msg or "aud" in msg:
+            raise HTTPException(500, "O login do Google está configurado "
+                                "para outro endereço. Entre com email "
+                                "e senha por enquanto.")
+        raise HTTPException(401, "Não consegui confirmar seu login do "
+                            "Google. Toque de novo ou entre com email "
+                            "e senha.")
     email = str(claims.get("email") or "").strip().lower()
     sub = str(claims.get("sub") or "").strip()
     if not email or "@" not in email or not sub:
         raise HTTPException(401, "Conta Google sem email válido")
-    if claims.get("email_verified") is not True:
+    if claims.get("email_verified") not in (True, "true", "True"):
         raise HTTPException(401, "Email do Google não verificado")
 
     user = db.scalar(select(User).where(User.google_sub == sub))

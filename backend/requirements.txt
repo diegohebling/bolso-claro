@@ -8,3 +8,4 @@ python-multipart
 openpyxl
 reportlab
 google-auth
+requests

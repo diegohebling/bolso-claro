@@ -22,8 +22,10 @@ def verify_google_id_token(credential: str) -> dict:
     from google.auth.transport import requests as google_requests
     from google.oauth2 import id_token
 
+    # clock_skew: tolera ate 60s de diferenca de relogio do servidor.
     claims = id_token.verify_oauth2_token(
-        credential, google_requests.Request(), client_id)
+        credential, google_requests.Request(), client_id,
+        clock_skew_in_seconds=60)
     if claims.get("iss") not in ("accounts.google.com",
                                   "https://accounts.google.com"):
         raise ValueError("emissor_invalido")
