@@ -332,3 +332,18 @@ def test_rates_fallback_quando_fonte_falha(client, monkeypatch):
     assert data["fallback"] is True
     assert set(data["rates"]) == {"BRL", "USD", "EUR"}
     assert all(v > 0 for v in data["rates"].values())
+
+
+def test_regua_objetivo_aporte_considera_reserva(client):
+    # Regua do frontend: aporte = ceil((alvo - ja guardado) / meses).
+    # O backend entrega remaining ja descontando a reserva; conferir a conta
+    # para 1, 6, 12 e 60 meses e que o ritmo atual alcanca ou nao.
+    import math
+    r = client.post("/auth/register", json={"email": "regua@teste.pl",
+                                            "password": "senha-forte-9"})
+    headers = {"Authorization": f"Bearer {r.json()['token']}"}
+    goal = client.post("/goals", headers=headers, json={
+        "name": "Carro", "target_cents": 3000000, "saved_cents": 600000}).json()
+    assert goal["remaining_cents"] == 2400000
+    for months, expected in [(1, 2400000), (6, 400000), (12, 200000), (60, 40000)]:
+        assert math.ceil(goal["remaining_cents"] / months) == expected

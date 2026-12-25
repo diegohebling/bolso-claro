@@ -57,7 +57,7 @@ const today = () => new Date().toISOString().slice(0, 10);
 
 export default function App() {
   const [lang, setLangState] = useState<Lang>(() =>
-    stored("bolso_lang", ["pt", "en", "pl"], "pt"));
+    stored("bolso_lang", ["pt", "en", "pl", "ru"], "pt"));
   const [currency, setCurrencyState] = useState<DisplayCurrency>(() =>
     stored("bolso_currency", CURRENCIES, "BRL"));
   const [rates, setRates] = useState<Rates | null>(null);
@@ -159,7 +159,7 @@ function Login({ onDone }: { onDone: () => void }) {
   const [password, setPassword] = useState("");
   const [register, setRegister] = useState(false);
   const [error, setError] = useState("");
-  const [status, setStatus] = useState(() => translator(stored("bolso_lang", ["pt", "en", "pl"], "pt"))("waking"));
+  const [status, setStatus] = useState(() => translator(stored("bolso_lang", ["pt", "en", "pl", "ru"], "pt"))("waking"));
   const [busy, setBusy] = useState(false);
   const [googleEnabled, setGoogleEnabled] = useState<boolean | null>(null);
   const googleBtn = useRef<HTMLDivElement>(null);
@@ -577,6 +577,84 @@ function BudgetsPage({ month }: { month: string }) {
   );
 }
 
+
+function GoalCard({ g, onDelete }: { g: Goal; onDelete: () => void }) {
+  const { t, money } = usePrefs();
+  const initial = Math.min(60, Math.max(1,
+    g.months_left ?? g.months_to_goal_at_pace ?? 12));
+  const [months, setMonths] = useState(initial);
+  // Regua: aporte = (alvo - ja guardado) / meses escolhidos, ao vivo.
+  const monthly = g.remaining_cents > 0
+    ? Math.ceil(g.remaining_cents / months) : 0;
+  const targetDate = new Date();
+  targetDate.setMonth(targetDate.getMonth() + months);
+  const net = g.monthly_net_cents;
+  return (
+    <div className="budget">
+      <div className="budget-head">
+        <strong>{g.name}</strong>
+        <span>{money(g.saved_cents, g.currency)} {t("of")} {money(g.target_cents, g.currency)}
+          ({g.progress_percent}%)</span>
+      </div>
+      <div className="bar-track">
+        <div className="bar-fill" style={{ width: `${Math.min(g.progress_percent, 100)}%` }} />
+      </div>
+      <p>{t("remaining")} {money(g.remaining_cents, g.currency)}</p>
+      <div className="goal-slider">
+        <label htmlFor={`goal-months-${g.id}`}>
+          {t("sliderTitle")}{" "}
+          <strong>{months} {months === 1 ? t("month") : t("months")}</strong>
+          {" "}({targetDate.toISOString().slice(0, 7)})
+        </label>
+        <input id={`goal-months-${g.id}`} type="range" min={1} max={60} step={1}
+               value={months} aria-label={t("sliderTitle")}
+               onChange={(e) => setMonths(Number(e.target.value))} />
+        {g.remaining_cents === 0 ? (
+          <p className="ok">{t("sliderDone")}</p>
+        ) : (
+          <>
+            <p>{t("sliderIn")} {months} {months === 1 ? t("month") : t("months")},{" "}
+              {t("sliderSave")} <strong>{money(monthly, g.currency)} {t("perMonth")}</strong>
+              {" "}({t("sliderAlready")}: {money(g.saved_cents, g.currency)})</p>
+            {net === null
+              ? <p>{t("sliderNoPace")}</p>
+              : net >= monthly
+                ? <p className="ok">{t("sliderPaceOk")}</p>
+                : <p className="error">{t("sliderPaceShort")}{" "}
+                    {money(monthly - net, g.currency)} {t("sliderPaceShortTail")}</p>}
+          </>
+        )}
+      </div>
+      <div className="goal-projection">
+        {g.monthly_net_cents === null ? (
+          <span>{t("paceHint")}</span>
+        ) : (
+          <>
+            <span>{t("pace")} <strong>{money(g.monthly_net_cents, g.currency)}/{t("month")}</strong>
+              {" "}({t("paceDetail")} {money(g.avg_income_cents ?? 0, g.currency)} −
+              {t("paceMinus")} {money(g.avg_expense_cents ?? 0, g.currency)},
+              {t("paceAvg")} {g.pace_months_sampled} {g.pace_months_sampled === 1 ? t("month") : t("months")})</span>
+            {g.projected_saved_year_end_cents !== null &&
+              <span>{t("yearEnd")}{" "}
+                <strong>{money(g.projected_saved_year_end_cents, g.currency)}</strong>{" "}
+                {t("yearEndTail")}</span>}
+            {g.estimated_purchase_date
+              ? <span>{t("canBuy")}{" "}
+                  <strong>{g.estimated_purchase_date}</strong>
+                  {g.months_to_goal_at_pace !== null &&
+                    ` (${t("inMonths")} ${g.months_to_goal_at_pace} ${g.months_to_goal_at_pace === 1 ? t("month") : t("months")})`}
+                  {g.on_track_for_deadline === false && ` — ${t("afterDeadline")}`}
+                  {g.on_track_for_deadline === true && ` — ${t("onTrack")}`}
+                </span>
+              : <span>{t("noPace")}</span>}
+          </>
+        )}
+      </div>
+      <p><button className="ghost" onClick={onDelete}>{t("delete")}</button></p>
+    </div>
+  );
+}
+
 function GoalsPage() {
   const { t, money } = usePrefs();
   const [goals, setGoals] = useState<Goal[]>([]);
@@ -605,55 +683,9 @@ function GoalsPage() {
         <button type="submit">{t("createGoal")}</button>
       </form>
       {goals.map((g) => (
-        <div key={g.id} className="budget">
-          <div className="budget-head">
-            <strong>{g.name}</strong>
-            <span>{money(g.saved_cents, g.currency)} {t("of")} {money(g.target_cents, g.currency)}
-              ({g.progress_percent}%)</span>
-          </div>
-          <div className="bar-track">
-            <div className="bar-fill" style={{ width: `${Math.min(g.progress_percent, 100)}%` }} />
-          </div>
-          <p>
-            {t("remaining")} {money(g.remaining_cents, g.currency)}
-            {g.monthly_needed_cents !== null &&
-              ` — ${t("needSave")} ${money(g.monthly_needed_cents, g.currency)} ${t("perMonth")}` +
-              (g.months_left ? ` ${t("forMonths")} ${g.months_left} ${t("months")}` : "") +
-              (g.deadline ? ` ${t("until")} ${g.deadline}` : "")}
-          </p>
-          <div className="goal-projection">
-            {g.monthly_net_cents === null ? (
-              <span>{t("paceHint")}</span>
-            ) : (
-              <>
-                <span>{t("pace")} <strong>{money(g.monthly_net_cents, g.currency)}/{t("month")}</strong>
-                  {" "}({t("paceDetail")} {money(g.avg_income_cents ?? 0, g.currency)} −
-                  {t("paceMinus")} {money(g.avg_expense_cents ?? 0, g.currency)},
-                  {t("paceAvg")} {g.pace_months_sampled} {g.pace_months_sampled === 1 ? t("month") : t("months")})</span>
-                {g.projected_saved_year_end_cents !== null &&
-                  <span>{t("yearEnd")}{" "}
-                    <strong>{money(g.projected_saved_year_end_cents, g.currency)}</strong>{" "}
-                    {t("yearEndTail")}</span>}
-                {g.estimated_purchase_date
-                  ? <span>{t("canBuy")}{" "}
-                      <strong>{g.estimated_purchase_date}</strong>
-                      {g.months_to_goal_at_pace !== null &&
-                        ` (${t("inMonths")} ${g.months_to_goal_at_pace} ${g.months_to_goal_at_pace === 1 ? t("month") : t("months")})`}
-                      {g.on_track_for_deadline === false &&
-                        ` — ${t("afterDeadline")}`}
-                      {g.on_track_for_deadline === true && ` — ${t("onTrack")}`}
-                    </span>
-                  : <span>{t("noPace")}</span>}
-              </>
-            )}
-          </div>
-          <p>
-            {" "}
-            <button className="ghost" onClick={async () => {
-              await api(`/goals/${g.id}`, { method: "DELETE" }); load();
-            }}>{t("delete")}</button>
-          </p>
-        </div>
+        <GoalCard key={g.id} g={g} onDelete={async () => {
+          await api(`/goals/${g.id}`, { method: "DELETE" }); load();
+        }} />
       ))}
       {!goals.length && <p>{t("noGoals")}</p>}
     </section>

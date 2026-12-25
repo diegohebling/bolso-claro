@@ -1,12 +1,13 @@
-export type Lang = "pt" | "en" | "pl";
-export type DisplayCurrency = "BRL" | "USD" | "EUR";
+export type Lang = "pt" | "en" | "pl" | "ru";
+export type DisplayCurrency = "BRL" | "USD" | "EUR" | "PLN";
 
 export const LANGS: { code: Lang; label: string; locale: string }[] = [
   { code: "pt", label: "Português", locale: "pt-BR" },
   { code: "en", label: "English", locale: "en-US" },
   { code: "pl", label: "Polski", locale: "pl-PL" },
+  { code: "ru", label: "Русский", locale: "ru-RU" },
 ];
-export const CURRENCIES: DisplayCurrency[] = ["BRL", "USD", "EUR"];
+export const CURRENCIES: DisplayCurrency[] = ["BRL", "USD", "EUR", "PLN"];
 
 const dict = {
   pt: {
@@ -53,6 +54,10 @@ const dict = {
     afterDeadline: "depois do prazo que você definiu; aumente o aporte mensal para antecipar.",
     onTrack: "dentro do prazo. Continue assim.",
     noPace: "No ritmo atual não sobra dinheiro no mês, então ainda não há data estimada de compra. Reduza gastos ou aumente entradas para a projeção aparecer.",
+    sliderTitle: "Em quanto tempo quer realizar?", sliderIn: "em", sliderSave: "reserve",
+    sliderAlready: "considerando o que já tem guardado", sliderDone: "Objetivo já alcançado, não precisa reservar mais.",
+    sliderPaceOk: "Seu ritmo atual alcança esse valor.", sliderPaceShort: "Faltam",
+    sliderPaceShortTail: "por mês no ritmo atual.", sliderNoPace: "Lance entradas e gastos para comparar com seu ritmo atual.",
     noGoals: "Nenhum objetivo ainda. Crie o primeiro acima: carro, casa, reserva…",
   },
   en: {
@@ -99,6 +104,10 @@ const dict = {
     afterDeadline: "after the deadline you set; increase the monthly amount to bring it forward.",
     onTrack: "within the deadline. Keep it up.",
     noPace: "At the current pace no money is left over each month, so there is no estimated purchase date yet. Reduce expenses or increase income for the projection to appear.",
+    sliderTitle: "How soon do you want to reach it?", sliderIn: "in", sliderSave: "save",
+    sliderAlready: "considering what you already saved", sliderDone: "Goal already reached, no need to save more.",
+    sliderPaceOk: "Your current pace reaches that amount.", sliderPaceShort: "You are short",
+    sliderPaceShortTail: "per month at the current pace.", sliderNoPace: "Enter income and expenses to compare with your current pace.",
     noGoals: "No goals yet. Create the first one above: car, house, reserve…",
   },
   pl: {
@@ -145,7 +154,61 @@ const dict = {
     afterDeadline: "po terminie, który ustaliłeś; zwiększ miesięczną kwotę, aby przyspieszyć.",
     onTrack: "w terminie. Tak trzymaj.",
     noPace: "W obecnym tempie nie zostaje nic w miesiącu, więc nie ma jeszcze szacowanej daty zakupu. Zmniejsz wydatki lub zwiększ wpływy, aby prognoza się pojawiła.",
+    sliderTitle: "W jakim czasie chcesz to osiągnąć?", sliderIn: "za", sliderSave: "odkładaj",
+    sliderAlready: "uwzględniając to, co już masz odłożone", sliderDone: "Cel już osiągnięty, nie musisz odkładać więcej.",
+    sliderPaceOk: "Twoje obecne tempo osiąga tę kwotę.", sliderPaceShort: "Brakuje",
+    sliderPaceShortTail: "miesięcznie w obecnym tempie.", sliderNoPace: "Wpisz wpływy i wydatki, aby porównać z obecnym tempem.",
     noGoals: "Brak celów. Utwórz pierwszy powyżej: samochód, dom, rezerwa…",
+  },
+  ru: {
+    tagline: "Ваши доходы, расходы и цели, понятно в одной панели.",
+    dashboard: "Панель", transactions: "Операции", importPdf: "Импорт PDF",
+    budgets: "Бюджеты", goals: "Цели", logout: "Выйти",
+    language: "Язык", currency: "Валюта",
+    rateOf: "Курс на", rateFallback: "приблизительный курс (источник недоступен)",
+    rateNote: "Суммы вводятся в zł (PLN); конвертация только для отображения.",
+    footer: "Инструмент организации финансов. Не банк и не финансовая консультация.",
+    loginOr: "или по email и паролю", email: "Email",
+    password: "Пароль (минимум 8 символов)", signIn: "Войти",
+    createAccount: "Создать аккаунт", createNew: "Создать новый аккаунт", haveAccount: "У меня уже есть аккаунт",
+    waking: "Сервер просыпается… в первый раз может занять до 1 минуты.",
+    googleSoon: "Вход через Google (Gmail) активируется. Пока войдите по email и паролю ниже.",
+    income: "Доходы", expenses: "Расходы", result: "Итог",
+    projected: "Прогноз расходов", dailyAvg: "Среднее в день", savings: "Сбережения месяца",
+    accounts: "Счета", byCategory: "Расходы по категориям", byDay: "Расходы по дням",
+    noExpenses: "Расходов в этом месяце пока нет. Импортируйте выписку или добавьте вручную.",
+    noData: "Нет данных.", loading: "Загрузка…",
+    excelMonth: "Excel месяца", pdfMonth: "PDF месяца",
+    newTx: "Новая операция", expense: "Расход", incomeOne: "Доход", transfer: "Перевод",
+    amountPh: "Сумма в zł, напр. 123,45", description: "Описание", accountPh: "Счёт…",
+    toAccountPh: "На счёт…", categoryPh: "Категория…", add: "Добавить",
+    monthTx: "Операции месяца", date: "Дата", category: "Категория", amount: "Сумма",
+    delete: "Удалить", dlExcel: "Скачать Excel месяца", dlPdf: "Скачать PDF месяца",
+    exportCsv: "Экспортировать всё в CSV",
+    importTitle: "Импорт выписки PDF",
+    importText: "Отправьте PDF банка. Операции извлекаются и распределяются по категориям по правилам, вы проверяете перед сохранением. Файл не хранится.",
+    statementAccount: "Счёт выписки…", noCategory: "Без категории",
+    duplicate: "дубль", confirmImport: "Подтвердить импорт",
+    budgetsTitle: "Бюджеты месяца", monthlyLimitPh: "Месячный лимит в zł, напр. 800,00",
+    saveBudget: "Сохранить бюджет", of: "из",
+    noBudgets: "Бюджетов пока нет. Установите лимит по категории выше.",
+    goalNamePh: "Название, напр. Машина", goalTargetPh: "Общая сумма в zł, напр. 30000",
+    goalSavedPh: "Уже отложено в zł", createGoal: "Создать цель",
+    remaining: "Осталось", perMonth: "в месяц", needSave: "нужно откладывать",
+    forMonths: "в течение следующих", months: "месяцев", month: "месяц", until: "чтобы успеть к",
+    paceHint: "Внесите ежемесячные доходы и расходы, чтобы увидеть прогноз: сколько будет к концу года и когда сможете купить.",
+    pace: "Ваш текущий темп: остаётся", paceDetail: "доходы", paceMinus: "расходы",
+    paceAvg: "среднее за", yearEnd: "К концу года у вас будет около",
+    yearEndTail: "отложено на эту цель.",
+    canBuy: "При текущем темпе вы сможете купить", inMonths: "через",
+    afterDeadline: "позже установленного срока; увеличьте ежемесячную сумму, чтобы приблизить.",
+    onTrack: "в срок. Продолжайте так.",
+    noPace: "При текущем темпе в месяце ничего не остаётся, поэтому даты покупки пока нет. Сократите расходы или увеличьте доходы, чтобы прогноз появился.",
+    sliderTitle: "За какое время хотите достичь?", sliderIn: "за", sliderSave: "откладывайте",
+    sliderAlready: "с учётом уже отложенного", sliderDone: "Цель уже достигнута, больше откладывать не нужно.",
+    sliderPaceOk: "Ваш текущий темп достигает этой суммы.", sliderPaceShort: "Не хватает",
+    sliderPaceShortTail: "в месяц при текущем темпе.", sliderNoPace: "Внесите доходы и расходы, чтобы сравнить с текущим темпом.",
+    noGoals: "Целей пока нет. Создайте первую выше: машина, дом, резерв…",
   },
 } as const;
 
