@@ -452,8 +452,10 @@ def test_holerite_salva_liquido_sem_duplicar_mes(client):
     assert sum(d["amount_cents"] for d in saved["deductions"]) == 342510
     dash = client.get("/dashboard?month=2026-12", headers=headers).json()
     assert dash["income_cents"] == 757490  # contas usam o liquido
-    assert dash["payslip"]["net_cents"] == 757490
-    assert dash["payslip"]["gross_cents"] == 1100000
+    # Dashboard mostra apenas o liquido, de todos os meses de uma vez.
+    assert dash["monthly_net"] == [
+        {"month": "2026-12", "net_cents": 757490, "currency": "PLN"}]
+    assert "payslip" not in dash
 
     # Reimportar o mesmo mes atualiza, nao duplica lancamento.
     payload["net_cents"] = 760000

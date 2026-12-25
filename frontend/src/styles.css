@@ -132,19 +132,27 @@ tr.dup { opacity: 0.5; }
   border-radius: 8px; color: var(--muted); padding: 10px 12px; }
 .amount-cell { text-align: right; white-space: nowrap; }
 
+/* Conversor compacto: tudo em uma linha, mesmo no celular estreito. */
 .converter { background: var(--card); border: 1px solid var(--border);
-  border-top: 3px solid var(--teal); border-radius: 8px; padding: 14px 16px;
-  margin-bottom: 16px; }
-.converter h2 { margin: 0 0 10px; }
-.converter-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; }
-.converter-row label { display: grid; gap: 4px; font-size: 12px;
-  text-transform: uppercase; letter-spacing: 1px; color: var(--muted); }
-.converter-row input { width: 130px; font-size: 17px; }
-.converter-row select { font-size: 16px; }
-.converter-swap { height: 42px; padding: 0 12px; font-size: 18px; }
-.converter-result { font-size: 24px; font-weight: 700; color: var(--sidebar);
-  padding-bottom: 6px; }
-.converter-note { font-size: 11px; color: var(--muted); margin: 10px 0 0; }
+  border-top: 3px solid var(--teal); border-radius: 8px; padding: 10px 12px;
+  margin-bottom: 16px; overflow: hidden; }
+.converter-row { display: grid; align-items: center; gap: 4px;
+  grid-template-columns: minmax(40px, 1fr) 58px 28px 58px auto minmax(64px, auto); }
+.converter-row input { width: 100%; min-width: 0; padding: 8px; font-size: 16px; }
+.converter-row select { width: 100%; min-width: 0; padding: 8px 2px; font-size: 14px; }
+.converter-swap { height: 38px; padding: 0; font-size: 16px; }
+.converter-eq { color: var(--muted); font-weight: 700; }
+.converter-result { font-size: clamp(15px, 4.5vw, 22px); font-weight: 700;
+  color: var(--sidebar); white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; text-align: right; }
+.converter-note { font-size: 11px; color: var(--muted); margin: 6px 0 0;
+  line-height: 1.35; }
+
+/* Liquido mensal: todos os meses lado a lado, sem dropdown. */
+.monthly-net { display: grid; gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
+.monthly-net-card { border-top-color: var(--teal); }
+.monthly-net-card strong { white-space: nowrap; }
 
 .payslip-chart h2 { margin: 16px 0 8px; font-size: 16px; }
 .stacked-bar { display: flex; height: 26px; border-radius: 6px; overflow: hidden;

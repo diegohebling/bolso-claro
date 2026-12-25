@@ -332,28 +332,22 @@ function Converter() {
           hour: "2-digit", minute: "2-digit", second: "2-digit" })
     : null;
   return (
-    <div className="converter">
-      <h2>{t("converterTitle")}</h2>
+    <div className="converter" aria-label={t("converterTitle")}>
       <div className="converter-row">
-        <label>{t("converterAmount")}
-          <input inputMode="decimal" value={amount} aria-label={t("converterAmount")}
-                 onChange={(e) => setAmount(e.target.value)} />
-        </label>
-        <label>{t("converterFrom")}
-          <select value={from} aria-label={t("converterFrom")}
-                  onChange={(e) => setFrom(e.target.value as DisplayCurrency)}>
-            {CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
-          </select>
-        </label>
+        <input inputMode="decimal" value={amount} aria-label={t("converterAmount")}
+               onChange={(e) => setAmount(e.target.value)} />
+        <select value={from} aria-label={t("converterFrom")}
+                onChange={(e) => setFrom(e.target.value as DisplayCurrency)}>
+          {CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
+        </select>
         <button type="button" className="ghost converter-swap"
                 aria-label={t("converterSwap")} title={t("converterSwap")}
                 onClick={() => { setFrom(to); setTo(from); }}>⇄</button>
-        <label>{t("converterTo")}
-          <select value={to} aria-label={t("converterTo")}
-                  onChange={(e) => setTo(e.target.value as DisplayCurrency)}>
-            {CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
-          </select>
-        </label>
+        <select value={to} aria-label={t("converterTo")}
+                onChange={(e) => setTo(e.target.value as DisplayCurrency)}>
+          {CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
+        </select>
+        <span className="converter-eq">=</span>
         <div className="converter-result" aria-live="polite">
           {result === null ? "…" : fmtCur(result, to)}
         </div>
@@ -410,7 +404,7 @@ function PayslipChart({ gross, net, taxes, totalDeductions, currency }: {
 }
 
 function DashboardPage({ month }: { month: string }) {
-  const { t, money } = usePrefs();
+  const { t, money, lang } = usePrefs();
   const [data, setData] = useState<Dashboard | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -440,30 +434,18 @@ function DashboardPage({ month }: { month: string }) {
           <div key={a.id} className="card"><span>{a.name}</span><strong>{money(a.balance_cents, a.currency)}</strong></div>
         ))}
       </div>
-      {data.payslip && (
-        <>
-          <h2>{t("payslipTitle")} · {data.payslip.month}</h2>
-          <div className="cards">
-            <div className="card"><span>{t("payslipGross")}</span>
-              <strong>{money(data.payslip.gross_cents, data.payslip.currency)}</strong></div>
-            <div className="card"><span>{t("payslipTotalDeductions")}</span>
-              <strong className="neg">{money(data.payslip.total_deductions_cents, data.payslip.currency)}</strong></div>
-            <div className="card"><span>{t("payslipTaxes")}</span>
-              <strong className="neg">{money(data.payslip.taxes_cents, data.payslip.currency)}</strong></div>
-            <div className="card"><span>{t("payslipNet")}</span>
-              <strong className="pos">{money(data.payslip.net_cents, data.payslip.currency)}</strong></div>
-          </div>
-          <PayslipChart gross={data.payslip.gross_cents} net={data.payslip.net_cents}
-            taxes={data.payslip.taxes_cents}
-            totalDeductions={data.payslip.total_deductions_cents}
-            currency={data.payslip.currency} />
-          {data.payslip.deductions.length > 0 && (
-            <Bars currency={data.payslip.currency}
-              items={data.payslip.deductions.map((d) => ({
-                label: d.label, value: d.amount_cents }))} />
-          )}
-        </>
-      )}
+      <h2>{t("monthlyNetTitle")}</h2>
+      {data.monthly_net.length ? (
+        <div className="monthly-net">
+          {data.monthly_net.map((m) => (
+            <div key={m.month} className="card monthly-net-card">
+              <span>{new Date(`${m.month}-02T00:00:00`).toLocaleDateString(
+                localeOf(lang), { month: "short", year: "numeric" })}</span>
+              <strong className="pos">{money(m.net_cents, m.currency)}</strong>
+            </div>
+          ))}
+        </div>
+      ) : <p>{t("monthlyNetNone")}</p>}
       <h2>{t("byCategory")}</h2>
       {data.by_category.length
         ? <Bars items={data.by_category.map((c) => ({ label: c.category, value: c.amount_cents }))} />

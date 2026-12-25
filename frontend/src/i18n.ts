@@ -76,6 +76,7 @@ const dict = {
     converterFrom: "De", converterTo: "Para", converterSwap: "Trocar moedas",
     converterFetched: "consultado em", converterLoading: "buscando cotação atual…",
     payslipChart: "Líquido x impostos/descontos", payslipOther: "Outros descontos",
+    monthlyNetTitle: "Líquido mensal — todos os meses", monthlyNetNone: "Nenhum holerite salvo ainda. Envie o PDF na aba Holerite para acompanhar o líquido de cada mês aqui.",
     deductionLabel: "Desconto", deductionKind: "Tipo",
   },
   en: {
@@ -144,6 +145,7 @@ const dict = {
     converterFrom: "From", converterTo: "To", converterSwap: "Swap currencies",
     converterFetched: "fetched at", converterLoading: "fetching current rate…",
     payslipChart: "Net vs taxes/deductions", payslipOther: "Other deductions",
+    monthlyNetTitle: "Monthly net — all months", monthlyNetNone: "No payslip saved yet. Upload the PDF in the Payslip tab to track each month's net here.",
     deductionLabel: "Deduction", deductionKind: "Type",
   },
   pl: {
@@ -212,6 +214,7 @@ const dict = {
     converterFrom: "Z", converterTo: "Na", converterSwap: "Zamień waluty",
     converterFetched: "pobrano", converterLoading: "pobieranie bieżącego kursu…",
     payslipChart: "Netto a podatki/potrącenia", payslipOther: "Inne potrącenia",
+    monthlyNetTitle: "Netto miesięczne — wszystkie miesiące", monthlyNetNone: "Brak zapisanego paska. Wyślij PDF w zakładce Pasek, aby śledzić netto każdego miesiąca tutaj.",
     deductionLabel: "Potrącenie", deductionKind: "Rodzaj",
   },
   ru: {
@@ -280,6 +283,7 @@ const dict = {
     converterFrom: "Из", converterTo: "В", converterSwap: "Поменять валюты",
     converterFetched: "получено", converterLoading: "получение текущего курса…",
     payslipChart: "Нетто и налоги/удержания", payslipOther: "Прочие удержания",
+    monthlyNetTitle: "Чистая зарплата по месяцам — все месяцы", monthlyNetNone: "Сохранённых листов пока нет. Отправьте PDF во вкладке Расчётный лист, чтобы отслеживать нетто каждого месяца здесь.",
     deductionLabel: "Удержание", deductionKind: "Тип",
   },
 } as const;

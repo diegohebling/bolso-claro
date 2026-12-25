@@ -596,13 +596,15 @@ def dashboard(month: str = Query(default_factory=lambda: date.today().strftime("
     projected_expense = round(expense / elapsed * days_in_month) if expense else 0
 
     accounts = db.scalars(select(Account).where(Account.user_id == user.id)).all()
-    payslip = db.scalar(select(Payslip).where(
-        Payslip.user_id == user.id, Payslip.month == month))
+    # Dashboard: apenas o liquido mensal, de todos os meses de uma vez
+    # (sem escolher mes em dropdown e sem bruto/impostos aqui; o detalhe
+    # completo continua na aba Holerite).
+    payslips = db.scalars(select(Payslip).where(Payslip.user_id == user.id)
+                          .order_by(Payslip.month)).all()
     return {
         "month": month,
-        # Holerite do mes: contas mensais trabalham com o liquido,
-        # que ja entrou como lancamento de salario.
-        "payslip": payslip_out(payslip) if payslip else None,
+        "monthly_net": [{"month": p.month, "net_cents": p.net_cents,
+                         "currency": p.currency} for p in payslips],
         "income_cents": income,
         "expense_cents": expense,
         "result_cents": income - expense,

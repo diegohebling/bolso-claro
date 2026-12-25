@@ -111,7 +111,8 @@ export interface PayslipPreview {
   warnings: string[]; already_saved: boolean;
 }
 export interface Dashboard {
-  month: string; payslip: Payslip | null;
+  month: string;
+  monthly_net: { month: string; net_cents: number; currency: string }[];
   income_cents: number; expense_cents: number; result_cents: number;
   projected_expense_cents: number; projected_result_cents: number;
   daily_average_expense_cents: number; savings_rate_percent: number | null;
