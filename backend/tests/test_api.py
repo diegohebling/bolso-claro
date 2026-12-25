@@ -481,3 +481,65 @@ def test_holerite_reaproveita_salario_do_extrato(client):
     assert saved["transaction_reused"] is True
     txs = client.get("/transactions?month=2026-12", headers=headers).json()
     assert len(txs) == 1  # sem duplicar a entrada do salario
+
+
+HOLERITE_ADP = [
+    "ZUS RMUA / Pasek placowy za okres:",
+    "od 01/10/2026 do 31/10/2026",
+    "Skladnik placowy Przychody Rozchody Data od Data do Godziny Dni % netto podatek ZUS",
+    "Wynagr. zasadnicze 10.500,00 01/10/2026 31/10/2026 176,00 22 X X X",
+    "Shift allowance 840,00 01/10/2026 31/10/2026 X X X",
+    "Medicover 186,53 01/10/2026 31/10/2026 X X",
+    "Dodatkowy przychod 146,46 01/10/2026 31/10/2026 X X X",
+    "Zaliczka pod. doch. -1.182,00 01/10/2026 31/10/2026 X",
+    "Medicover-ded.employee -1,00 01/10/2026 31/10/2026 X",
+    "Potr. jednorazowe -100,00 01/10/2026 31/10/2026 X",
+    "Medicover-deduction -186,53 01/10/2026 31/10/2026 X",
+    "Ubezp. emerytalne -1.121,08 01/10/2026 31/10/2026 9,76 X X",
+    "Ubezp. rentowe -172,30 01/10/2026 31/10/2026 1,50 X X",
+    "Ubezp. chorobowe -281,42 01/10/2026 31/10/2026 2,45 X X",
+    "Ubezp. zdrowotne -892,05 01/10/2026 31/10/2026 9,00 X",
+    "SKLADNIKI INFORMACYJNE",
+    "Koszt uzyskania -250,00 01/10/2026 31/10/2026",
+    "Razem do netto 11.672,99 -3.936,38",
+    "Do wyplaty przelewem 7.736,61",
+    "Kwota skladek finansowana przez platnika",
+    "Ubezp. emerytalne ZP 1.121,08 Ubezp. emerytalne/rentowe 11.486,46 22.280,64",
+]
+
+
+def test_holerite_adp_layout_real_separa_e_descreve(client):
+    r = client.post("/auth/register", json={"email": "holerite-adp@teste.pl",
+                                            "password": "senha-forte-7"})
+    headers = {"Authorization": f"Bearer {r.json()['token']}"}
+    data = client.post("/payslips/preview", headers=headers, files={
+        "file": ("holerite.pdf", _pdf_bytes(HOLERITE_ADP),
+                 "application/pdf")}).json()
+    assert data["month"] == "2026-10"
+    assert data["gross_cents"] == 1167299
+    assert data["total_deductions_cents"] == 393638
+    assert data["net_cents"] == 773661
+    assert data["warnings"] == []
+    earnings = {e["label"]: e for e in data["earnings"]}
+    assert earnings["Salário base"]["amount_cents"] == 1050000
+    assert earnings["Adicional de turno"]["description"]
+    deductions = {d["label"]: d for d in data["deductions"]}
+    assert deductions["Imposto de renda (PIT)"]["amount_cents"] == 118200
+    assert deductions["ZUS aposentadoria (emerytalne)"]["amount_cents"] == 112108
+    assert deductions["Saúde NFZ (zdrowotne)"]["description"]
+    assert sum(d["amount_cents"] for d in data["deductions"]) == 393638
+    # Parte do empregador e custo de obtencao nao entram como desconto.
+    assert all("ZP" not in d["label"] for d in data["deductions"])
+
+    account = client.get("/accounts", headers=headers).json()[0]
+    saved = client.post("/payslips", headers=headers, json={
+        "month": data["month"], "currency": "PLN",
+        "gross_cents": data["gross_cents"], "net_cents": data["net_cents"],
+        "account_id": account["id"], "deductions": data["deductions"],
+        "earnings": data["earnings"]}).json()
+    assert saved["net_cents"] == 773661
+    assert saved["earnings"][0]["description"]
+    assert saved["deductions"][0]["description"]
+    history = client.get("/payslips", headers=headers).json()
+    assert history[0]["net_cents"] == 773661
+    assert history[0]["earnings"]

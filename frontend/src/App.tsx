@@ -725,7 +725,8 @@ function PayslipPage() {
   const [form, setForm] = useState({ month: thisMonth(), currency: "PLN",
                                      gross: "", net: "", account_id: 0 });
   const [deductions, setDeductions] = useState<
-    { label: string; kind: string; amount: string }[]>([]);
+    { label: string; kind: string; amount: string;
+      original_label?: string; description?: string }[]>([]);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -745,7 +746,8 @@ function PayslipPage() {
                 gross: centsInput(data.gross_cents),
                 net: centsInput(data.net_cents), account_id: 0 });
       setDeductions(data.deductions.map((d) => ({
-        label: d.label, kind: d.kind, amount: centsInput(d.amount_cents) })));
+        label: d.label, kind: d.kind, amount: centsInput(d.amount_cents),
+        original_label: d.original_label, description: d.description })));
     } catch (err) { setError(err instanceof Error ? err.message : "Erro"); }
     finally { setBusy(false); }
   }
@@ -763,7 +765,10 @@ function PayslipPage() {
         gross_cents: grossCents, net_cents: netCents,
         account_id: form.account_id || accounts[0]?.id || null,
         deductions: deductions.map((d) => ({
-          label: d.label, kind: d.kind, amount_cents: toCents(d.amount) })),
+          label: d.label, kind: d.kind, amount_cents: toCents(d.amount),
+          original_label: d.original_label ?? "",
+          description: d.description ?? "" })),
+        earnings: preview?.earnings ?? [],
       })});
       setMessage(t("payslipSaved"));
       setPreview(null); setDeductions([]);
@@ -819,6 +824,19 @@ function PayslipPage() {
                      onChange={(e) => setForm({ ...form, net: e.target.value })} />
             </label>
           </div>
+          {preview.earnings.length > 0 && (<>
+            <h2>{t("payslipEarnings")}</h2>
+            <table><tbody>
+              {preview.earnings.map((e, idx) => (
+                <tr key={idx}>
+                  <td><strong>{e.label}</strong>
+                    {e.description && <div className="muted">{e.description}</div>}
+                  </td>
+                  <td className="pos">{money(e.amount_cents, form.currency)}</td>
+                </tr>
+              ))}
+            </tbody></table>
+          </>)}
           <h2>{t("payslipDeductions")}</h2>
           <table>
             <thead><tr><th>{t("deductionLabel")}</th><th>{t("deductionKind")}</th>
@@ -830,7 +848,9 @@ function PayslipPage() {
                     const next = [...deductions];
                     next[idx] = { ...d, label: e.target.value };
                     setDeductions(next);
-                  }} /></td>
+                  }} />
+                  {d.description && <div className="muted">{d.description}</div>}
+                  </td>
                   <td>
                     <select value={d.kind} onChange={(e) => {
                       const next = [...deductions];
@@ -879,11 +899,29 @@ function PayslipPage() {
         <div key={p.id} className="budget">
           <div className="budget-head">
             <strong>{p.month}</strong>
-            <span>{t("payslipGross")} {money(p.gross_cents, p.currency)} ·{" "}
-              {t("payslipTotalDeductions")}{" "}
-              {money(p.total_deductions_cents, p.currency)} ·{" "}
-              {t("payslipNet")} <strong>{money(p.net_cents, p.currency)}</strong></span>
+            <span>{t("payslipNetMonthly")}:{" "}
+              <strong className="pos">{money(p.net_cents, p.currency)}</strong></span>
           </div>
+          <p className="muted">{t("payslipGross")} {money(p.gross_cents, p.currency)} ·{" "}
+            {t("payslipTotalDeductions")} {money(p.total_deductions_cents, p.currency)}</p>
+          {(p.earnings?.length ?? 0) > 0 && (
+            <table><tbody>
+              {p.earnings!.map((e, idx) => (
+                <tr key={`e${idx}`}>
+                  <td><strong>{e.label}</strong>
+                    {e.description && <div className="muted">{e.description}</div>}</td>
+                  <td className="pos">{money(e.amount_cents, p.currency)}</td>
+                </tr>
+              ))}
+              {p.deductions.map((d, idx) => (
+                <tr key={`d${idx}`}>
+                  <td><strong>{d.label}</strong>
+                    {d.description && <div className="muted">{d.description}</div>}</td>
+                  <td className="neg">-{money(d.amount_cents, p.currency)}</td>
+                </tr>
+              ))}
+            </tbody></table>
+          )}
           {p.deductions.length > 0 && (
             <Bars currency={p.currency} items={p.deductions.map((d) => ({
               label: d.label, value: d.amount_cents }))} />

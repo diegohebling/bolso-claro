@@ -101,6 +101,8 @@ class Payslip(Base):
     net_cents: Mapped[int] = mapped_column(Integer, default=0)
     # JSON: [{"label": ..., "kind": imposto|previdencia|saude|..., "amount_cents": ...}]
     deductions_json: Mapped[str] = mapped_column(Text, default="[]")
+    # JSON: [{"label":..., "original_label":..., "description":..., "amount_cents":...}]
+    earnings_json: Mapped[str] = mapped_column(Text, default="[]")
     account_id: Mapped[int | None] = mapped_column(
         ForeignKey("accounts.id"), nullable=True)
     transaction_id: Mapped[int | None] = mapped_column(

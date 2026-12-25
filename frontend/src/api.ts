@@ -85,11 +85,19 @@ export interface Transaction {
   id: number; account_id: number; to_account_id: number | null; category_id: number | null;
   kind: string; amount_cents: number; date: string; description: string; source: string;
 }
-export interface PayslipDeduction { label: string; kind: string; amount_cents: number }
+export interface PayslipDeduction {
+  label: string; kind: string; amount_cents: number;
+  original_label?: string; description?: string;
+}
+export interface PayslipEarning {
+  label: string; amount_cents: number;
+  original_label?: string; description?: string;
+}
 export interface Payslip {
   id: number; month: string; currency: string;
   gross_cents: number; total_deductions_cents: number; net_cents: number;
-  deductions: PayslipDeduction[]; taxes_cents: number;
+  deductions: PayslipDeduction[]; earnings?: PayslipEarning[];
+  taxes_cents: number;
   account_id: number | null; transaction_id: number | null;
   difference_cents: number;
 }
@@ -97,7 +105,7 @@ export interface PayslipPreview {
   month: string; currency: string;
   gross_cents: number; net_cents: number; total_deductions_cents: number;
   deductions: PayslipDeduction[];
-  earnings: { label: string; amount_cents: number }[];
+  earnings: PayslipEarning[];
   warnings: string[]; already_saved: boolean;
 }
 export interface Dashboard {

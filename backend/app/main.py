@@ -51,10 +51,24 @@ def _migrate_users_table():
                 "ALTER TABLE users ALTER COLUMN password_hash DROP NOT NULL"))
 
 
+def _migrate_payslips_table():
+    from sqlalchemy import inspect, text
+    inspector = inspect(engine)
+    if "payslips" not in inspector.get_table_names():
+        return
+    columns = {c["name"] for c in inspector.get_columns("payslips")}
+    if "earnings_json" not in columns:
+        with engine.begin() as conn:
+            conn.execute(text(
+                "ALTER TABLE payslips ADD COLUMN earnings_json TEXT "
+                "DEFAULT '[]'"))
+
+
 @asynccontextmanager
 async def lifespan(_app):
     Base.metadata.create_all(engine)
     _migrate_users_table()
+    _migrate_payslips_table()
     yield
 
 
@@ -169,6 +183,15 @@ class PayslipDeductionIn(BaseModel):
     label: str
     kind: str = "outros"  # imposto | previdencia | saude | poupanca | beneficio | outros
     amount_cents: int = Field(ge=0)
+    original_label: str = ""
+    description: str = ""
+
+
+class PayslipEarningIn(BaseModel):
+    label: str
+    amount_cents: int = Field(ge=0)
+    original_label: str = ""
+    description: str = ""
 
 
 class PayslipIn(BaseModel):
@@ -177,6 +200,7 @@ class PayslipIn(BaseModel):
     gross_cents: int = Field(ge=0)
     net_cents: int = Field(gt=0)
     deductions: list[PayslipDeductionIn] = []
+    earnings: list[PayslipEarningIn] = []
     account_id: int | None = None
 
 
@@ -780,12 +804,17 @@ def payslip_out(p: Payslip):
         deductions = json.loads(p.deductions_json or "[]")
     except ValueError:
         deductions = []
+    try:
+        earnings = json.loads(getattr(p, "earnings_json", None) or "[]")
+    except ValueError:
+        earnings = []
     return {
         "id": p.id, "month": p.month, "currency": p.currency,
         "gross_cents": p.gross_cents,
         "total_deductions_cents": p.total_deductions_cents,
         "net_cents": p.net_cents,
         "deductions": deductions,
+        "earnings": earnings,
         "taxes_cents": sum(d.get("amount_cents", 0) for d in deductions
                            if d.get("kind") in ("imposto", "previdencia", "saude")),
         "account_id": p.account_id,
@@ -868,6 +897,9 @@ def save_payslip(data: PayslipIn, user: User = Depends(current_user),
     payslip.total_deductions_cents = total_deductions
     payslip.net_cents = data.net_cents
     payslip.deductions_json = json.dumps(deductions, ensure_ascii=False)
+    payslip.earnings_json = json.dumps(
+        [e.model_dump() for e in data.earnings
+         if e.amount_cents > 0 and e.label.strip()], ensure_ascii=False)
     payslip.account_id = account.id
     db.flush()
 

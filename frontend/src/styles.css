@@ -122,3 +122,7 @@ tr.dup { opacity: 0.5; }
   border-radius: 10px; padding: 10px 12px; margin: 8px 0; }
 .goal-slider input[type="range"] { width: 100%; min-height: 32px; accent-color: var(--accent); }
 .goal-slider p { margin: 0; }
+
+.muted { color: var(--muted); font-size: 12px; }
+.pos { color: #1a7f4b; }
+.neg { color: #b3261e; }
