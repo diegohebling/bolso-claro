@@ -20,6 +20,7 @@ from .categorize import DEFAULT_CATEGORIES, learned_pattern, normalize, suggest_
 from .db import Base, engine, get_db
 from .models import Account, Budget, Category, CategoryRule, Goal, Session, Transaction, User
 from .parser import dedupe_hash, parse_pdf
+from .rates import get_rates
 from .reports import build_pdf, build_xlsx
 from .security import hash_password, hash_token, new_token, verify_password
 
@@ -93,6 +94,12 @@ app.add_middleware(ApiPrefixMiddleware)
 @app.get("/health")
 def health():
     return {"ok": True, "app": "bolso-claro"}
+
+
+@app.get("/rates")
+def rates():
+    """Cotacao atual (por 1 PLN) para exibir em BRL, USD ou EUR."""
+    return get_rates()
 
 
 # ---------- schemas ----------

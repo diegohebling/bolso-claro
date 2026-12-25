@@ -44,6 +44,38 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
 export const fmt = (cents: number, currency = "PLN") =>
   (cents / 100).toLocaleString("pt-BR", { style: "currency", currency });
 
+export interface Rates {
+  base: string;
+  rates: Record<string, number>; // unidades da moeda por 1 PLN
+  date: string | null;
+  source: string;
+  fallback: boolean;
+}
+
+/** Converte centavos da moeda original para a moeda de exibicao (BRL/USD/EUR).
+ *  Dados guardados nao mudam; e so exibicao pela cotacao atual. */
+export function convertCents(
+  cents: number, fromCurrency: string, toCurrency: string,
+  rates: Record<string, number> | null,
+): number {
+  if (!rates || fromCurrency === toCurrency) return cents;
+  const perPln = (cur: string) => (cur === "PLN" ? 1 : rates[cur]);
+  const from = perPln(fromCurrency);
+  const to = perPln(toCurrency);
+  if (!from || !to) return cents;
+  return Math.round((cents / from) * to);
+}
+
+export function fmtMoney(
+  cents: number, fromCurrency: string, toCurrency: string,
+  rates: Record<string, number> | null, locale: string,
+): string {
+  const converted = convertCents(cents, fromCurrency, toCurrency, rates);
+  return (converted / 100).toLocaleString(locale, {
+    style: "currency", currency: toCurrency,
+  });
+}
+
 export const toCents = (value: string) =>
   Math.round(parseFloat(value.replace(/\./g, "").replace(",", ".")) * 100) || 0;
 

@@ -299,3 +299,36 @@ def test_google_isolamento_entre_usuarios(client, monkeypatch):
     assert client.get("/transactions", headers=headers).json() == []
     assert client.get("/goals", headers=headers).json() == []
     assert "Aluguel" not in client.get("/export/csv", headers=headers).text
+
+
+def test_rates_cotacao_atual(client, monkeypatch):
+    from app import rates as rates_mod
+
+    class FakeResp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"base": "PLN", "date": "2026-12-24",
+                    "rates": {"BRL": 1.3656, "USD": 0.24173, "EUR": 0.22602}}
+
+    monkeypatch.setattr(rates_mod.requests, "get", lambda *a, **k: FakeResp())
+    rates_mod._cache.update(at=0.0, data=None)
+    data = client.get("/api/rates").json()
+    assert data["base"] == "PLN" and data["date"] == "2026-12-24"
+    assert set(data["rates"]) == {"BRL", "USD", "EUR"}
+    assert data["fallback"] is False
+
+
+def test_rates_fallback_quando_fonte_falha(client, monkeypatch):
+    from app import rates as rates_mod
+
+    def boom(*a, **k):
+        raise RuntimeError("sem rede")
+
+    monkeypatch.setattr(rates_mod.requests, "get", boom)
+    rates_mod._cache.update(at=0.0, data=None)
+    data = client.get("/api/rates").json()
+    assert data["fallback"] is True
+    assert set(data["rates"]) == {"BRL", "USD", "EUR"}
+    assert all(v > 0 for v in data["rates"].values())
