@@ -309,14 +309,21 @@ def test_rates_cotacao_atual(client, monkeypatch):
             pass
 
         def json(self):
-            return {"base": "PLN", "date": "2026-12-24",
-                    "rates": {"BRL": 1.3656, "USD": 0.24173, "EUR": 0.22602}}
+            # Tabela A do NBP: mid = PLN por 1 unidade da moeda.
+            return [{"table": "A", "no": "249/A/NBP/2026",
+                     "effectiveDate": "2026-12-23",
+                     "rates": [{"code": "USD", "mid": 4.1542},
+                               {"code": "EUR", "mid": 4.4388},
+                               {"code": "BRL", "mid": 0.7340}]}]
 
     monkeypatch.setattr(rates_mod.requests, "get", lambda *a, **k: FakeResp())
     rates_mod._cache.update(at=0.0, data=None)
     data = client.get("/api/rates").json()
-    assert data["base"] == "PLN" and data["date"] == "2026-12-24"
-    assert set(data["rates"]) == {"BRL", "USD", "EUR"}
+    assert data["base"] == "PLN" and data["date"] == "2026-12-23"
+    assert set(data["rates"]) == {"BRL", "USD", "EUR", "PLN"}
+    assert data["rates"]["PLN"] == 1.0
+    assert abs(data["rates"]["BRL"] - 1 / 0.7340) < 1e-9
+    assert data["table"] == "249/A/NBP/2026" and data["fetched_at"]
     assert data["fallback"] is False
 
 
@@ -330,7 +337,7 @@ def test_rates_fallback_quando_fonte_falha(client, monkeypatch):
     rates_mod._cache.update(at=0.0, data=None)
     data = client.get("/api/rates").json()
     assert data["fallback"] is True
-    assert set(data["rates"]) == {"BRL", "USD", "EUR"}
+    assert set(data["rates"]) == {"BRL", "USD", "EUR", "PLN"}
     assert all(v > 0 for v in data["rates"].values())
 
 
@@ -543,3 +550,68 @@ def test_holerite_adp_layout_real_separa_e_descreve(client):
     history = client.get("/payslips", headers=headers).json()
     assert history[0]["net_cents"] == 773661
     assert history[0]["earnings"]
+
+
+def test_conta_principal_nao_duplica(client):
+    r = client.post("/auth/register", json={"email": "dup@teste.pl",
+                                            "password": "senha-forte-2"})
+    headers = {"Authorization": f"Bearer {r.json()['token']}"}
+    accounts = client.get("/accounts", headers=headers).json()
+    assert [a["name"] for a in accounts] == ["Conta principal"]
+    # Criar de novo com o mesmo nome/moeda devolve a existente.
+    again = client.post("/accounts", headers=headers, json={
+        "name": "Conta principal", "kind": "banco", "currency": "PLN"}).json()
+    assert again["id"] == accounts[0]["id"]
+    assert len(client.get("/accounts", headers=headers).json()) == 1
+    # Seed idempotente: rodar de novo nao duplica conta nem categorias.
+    from app.db import SessionLocal
+    from app.main import seed_defaults
+    from app.models import User
+    from sqlalchemy import select
+    db = SessionLocal()
+    user = db.scalar(select(User).where(User.email == "dup@teste.pl"))
+    cats_before = len(client.get("/categories", headers=headers).json())
+    seed_defaults(db, user)
+    db.close()
+    assert len(client.get("/accounts", headers=headers).json()) == 1
+    assert len(client.get("/categories", headers=headers).json()) == cats_before
+
+
+def test_dedupe_contas_existentes_sem_perder_lancamentos():
+    from datetime import date as _date
+
+    from sqlalchemy import create_engine, select
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db import Base as _Base
+    from app.main import _dedupe_accounts
+    from app.models import Account, Transaction, User
+
+    eng = create_engine("sqlite://")
+    _Base.metadata.create_all(eng)
+    db = sessionmaker(bind=eng)()
+    user = User(email="merge@teste.pl", password_hash="x")
+    db.add(user)
+    db.commit()
+    a1 = Account(user_id=user.id, name="Conta principal", currency="PLN",
+                 initial_balance_cents=100)
+    a2 = Account(user_id=user.id, name="Conta principal", currency="PLN",
+                 initial_balance_cents=200)
+    db.add_all([a1, a2])
+    db.commit()
+    db.add(Transaction(user_id=user.id, account_id=a2.id, kind="entrada",
+                       amount_cents=5000, date=_date(2026, 12, 1),
+                       description="Salário"))
+    db.commit()
+    keep_id = a1.id
+    db.close()
+
+    assert _dedupe_accounts(eng) == 1
+    db = sessionmaker(bind=eng)()
+    accounts = db.scalars(select(Account)).all()
+    assert len(accounts) == 1
+    assert accounts[0].id == keep_id
+    assert accounts[0].initial_balance_cents == 300
+    tx = db.scalar(select(Transaction))
+    assert tx.account_id == keep_id and tx.amount_cents == 5000
+    db.close()

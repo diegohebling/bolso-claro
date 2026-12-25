@@ -64,11 +64,61 @@ def _migrate_payslips_table():
                 "DEFAULT '[]'"))
 
 
+def _dedupe_accounts(bind=None):
+    """Limpa contas duplicadas do mesmo usuario (mesmo nome e moeda),
+    sem perder lancamentos: move transacoes e holerites para a conta
+    mais antiga, soma o saldo inicial e apaga as copias. Depois cria
+    indice unico para nao duplicar de novo."""
+    from sqlalchemy import inspect, text
+    bind = bind or engine
+    inspector = inspect(bind)
+    if "accounts" not in inspector.get_table_names():
+        return 0
+    removed = 0
+    with bind.begin() as conn:
+        rows = conn.execute(text(
+            "SELECT id, user_id, name, currency, initial_balance_cents "
+            "FROM accounts ORDER BY id")).fetchall()
+        keep: dict[tuple, tuple] = {}
+        for acc_id, user_id, name, currency, initial in rows:
+            key = (user_id, (name or "").strip().lower(), currency)
+            if key not in keep:
+                keep[key] = (acc_id, initial or 0)
+                continue
+            keep_id, keep_initial = keep[key]
+            conn.execute(text(
+                "UPDATE transactions SET account_id = :keep "
+                "WHERE account_id = :dup"), {"keep": keep_id, "dup": acc_id})
+            conn.execute(text(
+                "UPDATE transactions SET to_account_id = :keep "
+                "WHERE to_account_id = :dup"), {"keep": keep_id, "dup": acc_id})
+            if "payslips" in inspector.get_table_names():
+                conn.execute(text(
+                    "UPDATE payslips SET account_id = :keep "
+                    "WHERE account_id = :dup"), {"keep": keep_id, "dup": acc_id})
+            keep_initial += initial or 0
+            keep[key] = (keep_id, keep_initial)
+            conn.execute(text(
+                "UPDATE accounts SET initial_balance_cents = :bal "
+                "WHERE id = :keep"), {"bal": keep_initial, "keep": keep_id})
+            conn.execute(text("DELETE FROM accounts WHERE id = :dup"),
+                         {"dup": acc_id})
+            removed += 1
+        # Trava no banco: mesmo usuario nao tem duas contas com o
+        # mesmo nome e moeda.
+        conn.execute(text(
+            "CREATE UNIQUE INDEX IF NOT EXISTS "
+            "ix_accounts_user_name_currency "
+            "ON accounts (user_id, name, currency)"))
+    return removed
+
+
 @asynccontextmanager
 async def lifespan(_app):
     Base.metadata.create_all(engine)
     _migrate_users_table()
     _migrate_payslips_table()
+    _dedupe_accounts()
     yield
 
 
@@ -219,9 +269,19 @@ def current_user(authorization: str = Header(default=""), db: DBSession = Depend
 
 
 def seed_defaults(db: DBSession, user: User):
+    """Idempotente: rodar de novo (cadastro, login Google, retry) nao
+    duplica categorias nem a Conta principal."""
+    existing_cats = {(c.name, c.kind) for c in db.scalars(
+        select(Category).where(Category.user_id == user.id)).all()}
     for name, kind in DEFAULT_CATEGORIES:
-        db.add(Category(user_id=user.id, name=name, kind=kind))
-    db.add(Account(user_id=user.id, name="Conta principal", kind="banco", currency="PLN"))
+        if (name, kind) not in existing_cats:
+            db.add(Category(user_id=user.id, name=name, kind=kind))
+    has_account = db.scalar(select(Account).where(
+        Account.user_id == user.id, Account.name == "Conta principal",
+        Account.currency == "PLN"))
+    if has_account is None:
+        db.add(Account(user_id=user.id, name="Conta principal",
+                       kind="banco", currency="PLN"))
     db.commit()
 
 
@@ -410,7 +470,18 @@ def list_accounts(user: User = Depends(current_user), db: DBSession = Depends(ge
 
 @app.post("/accounts")
 def create_account(data: AccountIn, user: User = Depends(current_user), db: DBSession = Depends(get_db)):
-    account = Account(user_id=user.id, **data.model_dump())
+    # Idempotente: mesma conta (nome+moeda) nao duplica; devolve a existente.
+    name = data.name.strip()
+    existing = db.scalar(select(Account).where(
+        Account.user_id == user.id, Account.currency == data.currency,
+        func.lower(Account.name) == name.lower()))
+    if existing is not None:
+        return {"id": existing.id, "name": existing.name, "kind": existing.kind,
+                "currency": existing.currency,
+                "balance_cents": account_balance(db, existing)}
+    account = Account(user_id=user.id, name=name, kind=data.kind,
+                      currency=data.currency,
+                      initial_balance_cents=data.initial_balance_cents)
     db.add(account)
     db.commit()
     db.refresh(account)

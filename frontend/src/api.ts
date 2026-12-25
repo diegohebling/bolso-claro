@@ -46,9 +46,11 @@ export const fmt = (cents: number, currency = "PLN") =>
 
 export interface Rates {
   base: string;
-  rates: Record<string, number>; // unidades da moeda por 1 PLN
-  date: string | null;
+  rates: Record<string, number>; // unidades da moeda por 1 PLN (PLN = 1)
+  date: string | null;           // data da cotacao na fonte
   source: string;
+  table?: string | null;         // ex.: tabela NBP 249/A/NBP/2026
+  fetched_at?: string | null;    // instante da consulta (ISO, UTC)
   fallback: boolean;
 }
 

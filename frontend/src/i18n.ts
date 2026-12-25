@@ -72,6 +72,10 @@ const dict = {
     payslipHistory: "Holerites por mês", payslipNone: "Nenhum holerite ainda. Envie o PDF acima.",
     payslipReadonly: "Valores do PDF em somente leitura: impostos e descontos não podem ser editados.", payslipEarnings: "Entradas do holerite (bruto detalhado)", payslipNetMonthly: "Líquido do mês", payslipCheckOk: "Conta fecha: bruto − descontos = líquido.",
     payslipCheckBad: "Atenção: bruto − descontos não fecha com o líquido. Envie o PDF correto para conferir.",
+    converterTitle: "Conversor de moedas", converterAmount: "Valor",
+    converterFrom: "De", converterTo: "Para", converterSwap: "Trocar moedas",
+    converterFetched: "consultado em", converterLoading: "buscando cotação atual…",
+    payslipChart: "Líquido x impostos/descontos", payslipOther: "Outros descontos",
     deductionLabel: "Desconto", deductionKind: "Tipo",
   },
   en: {
@@ -136,6 +140,10 @@ const dict = {
     payslipHistory: "Payslips by month", payslipNone: "No payslips yet. Upload the PDF above.",
     payslipReadonly: "PDF amounts are read-only: taxes and deductions cannot be edited.", payslipEarnings: "Payslip earnings (gross detail)", payslipNetMonthly: "Net for the month", payslipCheckOk: "It balances: gross − deductions = net.",
     payslipCheckBad: "Warning: gross − deductions does not match net. Upload the correct PDF to check.",
+    converterTitle: "Currency converter", converterAmount: "Amount",
+    converterFrom: "From", converterTo: "To", converterSwap: "Swap currencies",
+    converterFetched: "fetched at", converterLoading: "fetching current rate…",
+    payslipChart: "Net vs taxes/deductions", payslipOther: "Other deductions",
     deductionLabel: "Deduction", deductionKind: "Type",
   },
   pl: {
@@ -200,6 +208,10 @@ const dict = {
     payslipHistory: "Paski według miesiąca", payslipNone: "Brak pasków. Wyślij PDF powyżej.",
     payslipReadonly: "Kwoty z PDF są tylko do odczytu: podatków i potrąceń nie można edytować.", payslipEarnings: "Przychody z paska (szczegóły brutto)", payslipNetMonthly: "Netto miesiąca", payslipCheckOk: "Zgadza się: brutto − potrącenia = netto.",
     payslipCheckBad: "Uwaga: brutto − potrącenia nie zgadza się z netto. Wyślij właściwy PDF, aby sprawdzić.",
+    converterTitle: "Przelicznik walut", converterAmount: "Kwota",
+    converterFrom: "Z", converterTo: "Na", converterSwap: "Zamień waluty",
+    converterFetched: "pobrano", converterLoading: "pobieranie bieżącego kursu…",
+    payslipChart: "Netto a podatki/potrącenia", payslipOther: "Inne potrącenia",
     deductionLabel: "Potrącenie", deductionKind: "Rodzaj",
   },
   ru: {
@@ -264,6 +276,10 @@ const dict = {
     payslipHistory: "Расчётные листы по месяцам", payslipNone: "Пока нет. Отправьте PDF выше.",
     payslipReadonly: "Суммы из PDF доступны только для чтения: налоги и удержания нельзя редактировать.", payslipEarnings: "Доходы расчётного листа (детали брутто)", payslipNetMonthly: "Нетто за месяц", payslipCheckOk: "Сходится: брутто − удержания = нетто.",
     payslipCheckBad: "Внимание: брутто − удержания не сходится с нетто. Отправьте правильный PDF для проверки.",
+    converterTitle: "Конвертер валют", converterAmount: "Сумма",
+    converterFrom: "Из", converterTo: "В", converterSwap: "Поменять валюты",
+    converterFetched: "получено", converterLoading: "получение текущего курса…",
+    payslipChart: "Нетто и налоги/удержания", payslipOther: "Прочие удержания",
     deductionLabel: "Удержание", deductionKind: "Тип",
   },
 } as const;

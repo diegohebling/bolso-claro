@@ -14,6 +14,7 @@ interface Prefs {
   lang: Lang; setLang: (l: Lang) => void;
   currency: DisplayCurrency; setCurrency: (c: DisplayCurrency) => void;
   rates: Rates | null;
+  refreshRates: () => void;
   t: (k: TKey) => string;
   money: (cents: number, from?: string) => string;
 }
@@ -62,7 +63,8 @@ export default function App() {
   const [currency, setCurrencyState] = useState<DisplayCurrency>(() =>
     stored("bolso_currency", CURRENCIES, "BRL"));
   const [rates, setRates] = useState<Rates | null>(null);
-  useEffect(() => { api<Rates>("/rates").then(setRates).catch(() => {}); }, []);
+  const refreshRates = () => { api<Rates>("/rates").then(setRates).catch(() => {}); };
+  useEffect(refreshRates, []);
   const setLang = (l: Lang) => {
     setLangState(l);
     try { localStorage.setItem("bolso_lang", l); } catch { /* webview */ }
@@ -72,7 +74,7 @@ export default function App() {
     try { localStorage.setItem("bolso_currency", c); } catch { /* webview */ }
   };
   const prefs: Prefs = {
-    lang, setLang, currency, setCurrency, rates,
+    lang, setLang, currency, setCurrency, rates, refreshRates,
     t: translator(lang),
     money: (cents, from = "PLN") =>
       fmtMoney(cents, from, currency, rates?.rates ?? null, localeOf(lang)),
@@ -308,6 +310,105 @@ function Bars({ items, currency = "PLN" }: { items: { label: string; value: numb
   );
 }
 
+function Converter() {
+  const { t, rates, refreshRates, lang } = usePrefs();
+  // Comeca sempre 1 para 1: valor 1, mesma moeda dos dois lados.
+  const [amount, setAmount] = useState("1");
+  const [from, setFrom] = useState<DisplayCurrency>("PLN");
+  const [to, setTo] = useState<DisplayCurrency>("PLN");
+  useEffect(() => { refreshRates(); }, []);
+  const locale = localeOf(lang);
+  const value = parseFloat(amount.replace(/\s/g, "").replace(",", ".")) || 0;
+  const perPln = (c: string) => (c === "PLN" ? 1 : rates?.rates[c]);
+  const fromRate = perPln(from);
+  const toRate = perPln(to);
+  const rate = fromRate && toRate ? toRate / fromRate : null;
+  const result = rate === null ? null : value * rate;
+  const fmtCur = (v: number, c: string) =>
+    v.toLocaleString(locale, { style: "currency", currency: c });
+  const fetched = rates?.fetched_at
+    ? new Date(rates.fetched_at).toLocaleString(locale,
+        { day: "2-digit", month: "2-digit", year: "numeric",
+          hour: "2-digit", minute: "2-digit", second: "2-digit" })
+    : null;
+  return (
+    <div className="converter">
+      <h2>{t("converterTitle")}</h2>
+      <div className="converter-row">
+        <label>{t("converterAmount")}
+          <input inputMode="decimal" value={amount} aria-label={t("converterAmount")}
+                 onChange={(e) => setAmount(e.target.value)} />
+        </label>
+        <label>{t("converterFrom")}
+          <select value={from} aria-label={t("converterFrom")}
+                  onChange={(e) => setFrom(e.target.value as DisplayCurrency)}>
+            {CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
+          </select>
+        </label>
+        <button type="button" className="ghost converter-swap"
+                aria-label={t("converterSwap")} title={t("converterSwap")}
+                onClick={() => { setFrom(to); setTo(from); }}>⇄</button>
+        <label>{t("converterTo")}
+          <select value={to} aria-label={t("converterTo")}
+                  onChange={(e) => setTo(e.target.value as DisplayCurrency)}>
+            {CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
+          </select>
+        </label>
+        <div className="converter-result" aria-live="polite">
+          {result === null ? "…" : fmtCur(result, to)}
+        </div>
+      </div>
+      <p className="converter-note">
+        {rates && rate !== null ? (
+          <>1 {from} = {rate.toLocaleString(locale,
+              { minimumFractionDigits: 4, maximumFractionDigits: 6 })} {to}
+            {" · "}{rates.source}{rates.table ? ` ${rates.table}` : ""}
+            {rates.date ? ` · ${t("rateOf")} ${rates.date}` : ""}
+            {fetched ? ` · ${t("converterFetched")} ${fetched}` : ""}
+            {rates.fallback ? ` · ${t("rateFallback")}` : ""}</>
+        ) : t("converterLoading")}
+      </p>
+    </div>
+  );
+}
+
+function PayslipChart({ gross, net, taxes, totalDeductions, currency }: {
+  gross: number; net: number; taxes: number;
+  totalDeductions: number; currency: string;
+}) {
+  const { t, money } = usePrefs();
+  const other = Math.max(totalDeductions - taxes, 0);
+  const base = Math.max(gross, net + totalDeductions, 1);
+  const pct = (v: number) => Math.min((v / base) * 100, 100);
+  const share = (v: number) => `${((v / base) * 100).toFixed(1).replace(".", ",")}%`;
+  const parts = [
+    { label: t("payslipNet"), value: net, cls: "net" },
+    { label: t("payslipTaxes"), value: taxes, cls: "tax" },
+    { label: t("payslipOther"), value: other, cls: "other" },
+  ].filter((p) => p.value > 0);
+  return (
+    <div className="payslip-chart">
+      <h2>{t("payslipChart")}</h2>
+      <div className="stacked-bar" role="img"
+           aria-label={`${t("payslipNet")} ${share(net)}, ${t("payslipTotalDeductions")} ${share(totalDeductions)}`}>
+        {parts.map((p) => (
+          <div key={p.cls} className={`stacked-part ${p.cls}`}
+               style={{ width: `${pct(p.value)}%` }} />
+        ))}
+      </div>
+      <div className="chart-legend">
+        {parts.map((p) => (
+          <span key={p.cls}>
+            <i className={`dot ${p.cls}`} />{p.label}:{" "}
+            <strong>{money(p.value, currency)}</strong> ({share(p.value)})
+          </span>
+        ))}
+        <span>{t("payslipGross")}: <strong>{money(gross, currency)}</strong></span>
+      </div>
+    </div>
+  );
+}
+
 function DashboardPage({ month }: { month: string }) {
   const { t, money } = usePrefs();
   const [data, setData] = useState<Dashboard | null>(null);
@@ -315,10 +416,11 @@ function DashboardPage({ month }: { month: string }) {
   useEffect(() => {
     api<Dashboard>(`/dashboard?month=${month}`).then(setData).catch((e) => setError(e.message));
   }, [month]);
-  if (error) return <p className="error">{error}</p>;
-  if (!data) return <p>{t("loading")}</p>;
+  if (error) return <section><Converter /><p className="error">{error}</p></section>;
+  if (!data) return <section><Converter /><p>{t("loading")}</p></section>;
   return (
     <section>
+      <Converter />
       <p className="exports">
         <button className="ghost" onClick={() => download(`/export/xlsx?month=${month}`, `bolso-claro-${month}.xlsx`)}>{t("excelMonth")}</button>{" "}
         <button className="ghost" onClick={() => download(`/export/pdf?month=${month}`, `bolso-claro-${month}.pdf`)}>{t("pdfMonth")}</button>
@@ -351,6 +453,10 @@ function DashboardPage({ month }: { month: string }) {
             <div className="card"><span>{t("payslipNet")}</span>
               <strong className="pos">{money(data.payslip.net_cents, data.payslip.currency)}</strong></div>
           </div>
+          <PayslipChart gross={data.payslip.gross_cents} net={data.payslip.net_cents}
+            taxes={data.payslip.taxes_cents}
+            totalDeductions={data.payslip.total_deductions_cents}
+            currency={data.payslip.currency} />
           {data.payslip.deductions.length > 0 && (
             <Bars currency={data.payslip.currency}
               items={data.payslip.deductions.map((d) => ({
@@ -726,6 +832,7 @@ function PayslipPage() {
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState<Payslip | null>(null);
 
   const load = () => api<Payslip[]>("/payslips").then(setHistory).catch(() => {});
   useEffect(() => { load(); }, []);
@@ -753,7 +860,7 @@ function PayslipPage() {
     if (!preview) return;
     setError(""); setMessage(""); setBusy(true);
     try {
-      await api<Payslip>("/payslips", { method: "POST", body: JSON.stringify({
+      const result = await api<Payslip>("/payslips", { method: "POST", body: JSON.stringify({
         month: form.month, currency: preview.currency,
         gross_cents: preview.gross_cents, net_cents: preview.net_cents,
         account_id: form.account_id || accounts[0]?.id || null,
@@ -764,6 +871,7 @@ function PayslipPage() {
         earnings: preview.earnings ?? [],
       })});
       setMessage(t("payslipSaved"));
+      setSaved(result);
       setPreview(null);
       load();
     } catch (err) { setError(err instanceof Error ? err.message : "Erro"); }
@@ -782,6 +890,14 @@ function PayslipPage() {
       </div>
       {message && <p className="ok">{message}</p>}
       {error && <p className="error">{error}</p>}
+      {saved && !preview && (
+        <div className="budget">
+          <PayslipChart gross={saved.gross_cents} net={saved.net_cents}
+            taxes={saved.taxes_cents}
+            totalDeductions={saved.total_deductions_cents}
+            currency={saved.currency} />
+        </div>
+      )}
       {preview && (
         <div className="budget">
           <h2>{t("payslipReview")}</h2>
@@ -794,9 +910,8 @@ function PayslipPage() {
             </label>
             <span className="readonly-field">{t("currency")}: <strong>{preview.currency}</strong></span>
             <label>{t("accountPh")}{" "}
-              <select value={form.account_id}
+              <select value={form.account_id || accounts[0]?.id || 0}
                       onChange={(e) => setForm({ ...form, account_id: Number(e.target.value) })}>
-                <option value={0}>{accounts[0]?.name ?? t("accountPh")}</option>
                 {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
               </select>
             </label>
@@ -857,6 +972,9 @@ function PayslipPage() {
           </div>
           <p className="muted">{t("payslipGross")} {money(p.gross_cents, p.currency)} ·{" "}
             {t("payslipTotalDeductions")} {money(p.total_deductions_cents, p.currency)}</p>
+          <PayslipChart gross={p.gross_cents} net={p.net_cents}
+            taxes={p.taxes_cents} totalDeductions={p.total_deductions_cents}
+            currency={p.currency} />
           {(p.earnings?.length ?? 0) > 0 && (
             <table><tbody>
               {p.earnings!.map((e, idx) => (
