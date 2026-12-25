@@ -1,0 +1,54 @@
+const BASE = "/api";
+
+export function getToken(): string | null {
+  return localStorage.getItem("bolso_token");
+}
+
+export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const headers: Record<string, string> = { ...(options.headers as Record<string, string>) };
+  const token = getToken();
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  if (options.body && !(options.body instanceof FormData)) {
+    headers["Content-Type"] = "application/json";
+  }
+  const res = await fetch(`${BASE}${path}`, { ...options, headers });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.detail || `Erro ${res.status}`);
+  }
+  return res.json() as Promise<T>;
+}
+
+export const fmt = (cents: number, currency = "PLN") =>
+  (cents / 100).toLocaleString("pt-BR", { style: "currency", currency });
+
+export const toCents = (value: string) =>
+  Math.round(parseFloat(value.replace(/\./g, "").replace(",", ".")) * 100) || 0;
+
+export interface Account { id: number; name: string; kind: string; currency: string; balance_cents: number }
+export interface Category { id: number; name: string; kind: string }
+export interface Transaction {
+  id: number; account_id: number; to_account_id: number | null; category_id: number | null;
+  kind: string; amount_cents: number; date: string; description: string; source: string;
+}
+export interface Dashboard {
+  month: string; income_cents: number; expense_cents: number; result_cents: number;
+  projected_expense_cents: number; projected_result_cents: number;
+  daily_average_expense_cents: number; savings_rate_percent: number | null;
+  by_category: { category: string; amount_cents: number }[];
+  daily_expense: { date: string; amount_cents: number }[];
+  accounts: { id: number; name: string; currency: string; balance_cents: number }[];
+}
+export interface Budget {
+  id: number; category_id: number; category: string;
+  monthly_limit_cents: number; spent_cents: number; percent: number | null;
+}
+export interface Goal {
+  id: number; name: string; target_cents: number; saved_cents: number;
+  remaining_cents: number; deadline: string | null; currency: string;
+  progress_percent: number; months_left: number | null; monthly_needed_cents: number | null;
+}
+export interface ImportItem {
+  date: string; description: string; kind: string; amount_cents: number;
+  category_id: number | null; category_name: string | null; duplicate: boolean;
+}

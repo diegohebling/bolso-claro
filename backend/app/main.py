@@ -1,0 +1,533 @@
+import csv
+import io
+import math
+from datetime import date
+
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import PlainTextResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session as DBSession
+
+from .categorize import DEFAULT_CATEGORIES, learned_pattern, normalize, suggest_category_name
+from .db import Base, engine, get_db
+from .models import Account, Budget, Category, CategoryRule, Goal, Session, Transaction, User
+from .parser import dedupe_hash, parse_pdf
+from .security import hash_password, hash_token, new_token, verify_password
+
+from contextlib import asynccontextmanager
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    Base.metadata.create_all(engine)
+    yield
+
+
+app = FastAPI(title="Bolso Claro API", version="0.1.0", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# ---------- schemas ----------
+class AuthIn(BaseModel):
+    email: str
+    password: str = Field(min_length=8)
+
+
+class AccountIn(BaseModel):
+    name: str
+    kind: str = "banco"
+    currency: str = "PLN"
+    initial_balance_cents: int = 0
+
+
+class CategoryIn(BaseModel):
+    name: str
+    kind: str
+
+
+class TransactionIn(BaseModel):
+    account_id: int
+    to_account_id: int | None = None
+    category_id: int | None = None
+    kind: str  # entrada | saida | transferencia
+    amount_cents: int = Field(gt=0)
+    date: date
+    description: str = ""
+
+
+class BudgetIn(BaseModel):
+    category_id: int
+    monthly_limit_cents: int = Field(ge=0)
+
+
+class GoalIn(BaseModel):
+    name: str
+    target_cents: int = Field(gt=0)
+    saved_cents: int = 0
+    deadline: date | None = None
+    currency: str = "PLN"
+
+
+class ImportItem(BaseModel):
+    date: date
+    description: str
+    kind: str
+    amount_cents: int = Field(gt=0)
+    category_id: int | None = None
+    ignore: bool = False
+
+
+class ImportConfirmIn(BaseModel):
+    account_id: int
+    items: list[ImportItem]
+
+
+# ---------- auth ----------
+def current_user(authorization: str = Header(default=""), db: DBSession = Depends(get_db)) -> User:
+    token = authorization.removeprefix("Bearer ").strip()
+    if not token:
+        raise HTTPException(401, "Faça login para continuar")
+    session = db.scalar(select(Session).where(Session.token_hash == hash_token(token)))
+    if session is None:
+        raise HTTPException(401, "Sessão inválida ou expirada")
+    user = db.get(User, session.user_id)
+    if user is None:
+        raise HTTPException(401, "Sessão inválida ou expirada")
+    return user
+
+
+def seed_defaults(db: DBSession, user: User):
+    for name, kind in DEFAULT_CATEGORIES:
+        db.add(Category(user_id=user.id, name=name, kind=kind))
+    db.add(Account(user_id=user.id, name="Conta principal", kind="banco", currency="PLN"))
+    db.commit()
+
+
+@app.post("/auth/register")
+def register(data: AuthIn, db: DBSession = Depends(get_db)):
+    email = data.email.strip().lower()
+    if "@" not in email:
+        raise HTTPException(422, "Email inválido")
+    if db.scalar(select(User).where(User.email == email)):
+        raise HTTPException(409, "Este email já tem conta")
+    user = User(email=email, password_hash=hash_password(data.password))
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    seed_defaults(db, user)
+    return login(data, db)
+
+
+@app.post("/auth/login")
+def login(data: AuthIn, db: DBSession = Depends(get_db)):
+    email = data.email.strip().lower()
+    user = db.scalar(select(User).where(User.email == email))
+    if user is None or not verify_password(data.password, user.password_hash):
+        raise HTTPException(401, "Email ou senha incorretos")
+    token = new_token()
+    db.add(Session(user_id=user.id, token_hash=hash_token(token)))
+    db.commit()
+    return {"token": token, "email": user.email}
+
+
+@app.get("/me")
+def me(user: User = Depends(current_user)):
+    return {"id": user.id, "email": user.email}
+
+
+# ---------- helpers ----------
+def own_account(db, user, account_id):
+    account = db.get(Account, account_id)
+    if account is None or account.user_id != user.id:
+        raise HTTPException(404, "Conta não encontrada")
+    return account
+
+
+def own_category(db, user, category_id):
+    if category_id is None:
+        return None
+    category = db.get(Category, category_id)
+    if category is None or category.user_id != user.id:
+        raise HTTPException(404, "Categoria não encontrada")
+    return category
+
+
+def account_balance(db, account) -> int:
+    total = account.initial_balance_cents
+    rows = db.execute(
+        select(Transaction.kind, Transaction.account_id, Transaction.to_account_id,
+               func.sum(Transaction.amount_cents))
+        .where((Transaction.account_id == account.id) | (Transaction.to_account_id == account.id))
+        .group_by(Transaction.kind, Transaction.account_id, Transaction.to_account_id)
+    ).all()
+    for kind, from_id, to_id, amount in rows:
+        if kind == "entrada" and from_id == account.id:
+            total += amount
+        elif kind == "saida" and from_id == account.id:
+            total -= amount
+        elif kind == "transferencia":
+            if from_id == account.id:
+                total -= amount
+            if to_id == account.id:
+                total += amount
+    return total
+
+
+def month_range(month: str) -> tuple[date, date]:
+    try:
+        year, mon = (int(p) for p in month.split("-"))
+        start = date(year, mon, 1)
+        end = date(year + (mon == 12), mon % 12 + 1, 1)
+    except (ValueError, TypeError):
+        raise HTTPException(422, "Mês inválido, use AAAA-MM")
+    return start, end
+
+
+# ---------- contas e categorias ----------
+@app.get("/accounts")
+def list_accounts(user: User = Depends(current_user), db: DBSession = Depends(get_db)):
+    accounts = db.scalars(select(Account).where(Account.user_id == user.id)).all()
+    return [{"id": a.id, "name": a.name, "kind": a.kind, "currency": a.currency,
+             "balance_cents": account_balance(db, a)} for a in accounts]
+
+
+@app.post("/accounts")
+def create_account(data: AccountIn, user: User = Depends(current_user), db: DBSession = Depends(get_db)):
+    account = Account(user_id=user.id, **data.model_dump())
+    db.add(account)
+    db.commit()
+    db.refresh(account)
+    return {"id": account.id, "name": account.name, "kind": account.kind,
+            "currency": account.currency, "balance_cents": account.initial_balance_cents}
+
+
+@app.get("/categories")
+def list_categories(user: User = Depends(current_user), db: DBSession = Depends(get_db)):
+    cats = db.scalars(select(Category).where(Category.user_id == user.id)
+                      .order_by(Category.kind, Category.name)).all()
+    return [{"id": c.id, "name": c.name, "kind": c.kind} for c in cats]
+
+
+@app.post("/categories")
+def create_category(data: CategoryIn, user: User = Depends(current_user), db: DBSession = Depends(get_db)):
+    if data.kind not in ("entrada", "saida"):
+        raise HTTPException(422, "Tipo deve ser entrada ou saida")
+    category = Category(user_id=user.id, name=data.name.strip(), kind=data.kind)
+    db.add(category)
+    db.commit()
+    db.refresh(category)
+    return {"id": category.id, "name": category.name, "kind": category.kind}
+
+
+# ---------- lancamentos ----------
+def tx_out(tx: Transaction):
+    return {"id": tx.id, "account_id": tx.account_id, "to_account_id": tx.to_account_id,
+            "category_id": tx.category_id, "kind": tx.kind, "amount_cents": tx.amount_cents,
+            "date": tx.date.isoformat(), "description": tx.description, "source": tx.source}
+
+
+@app.get("/transactions")
+def list_transactions(month: str | None = None, kind: str | None = None,
+                      category_id: int | None = None, q: str | None = None,
+                      user: User = Depends(current_user), db: DBSession = Depends(get_db)):
+    stmt = select(Transaction).where(Transaction.user_id == user.id)
+    if month:
+        start, end = month_range(month)
+        stmt = stmt.where(Transaction.date >= start, Transaction.date < end)
+    if kind:
+        stmt = stmt.where(Transaction.kind == kind)
+    if category_id:
+        stmt = stmt.where(Transaction.category_id == category_id)
+    if q:
+        stmt = stmt.where(Transaction.description.ilike(f"%{q}%"))
+    rows = db.scalars(stmt.order_by(Transaction.date.desc(), Transaction.id.desc())).all()
+    return [tx_out(t) for t in rows]
+
+
+@app.post("/transactions")
+def create_transaction(data: TransactionIn, user: User = Depends(current_user),
+                       db: DBSession = Depends(get_db)):
+    if data.kind not in ("entrada", "saida", "transferencia"):
+        raise HTTPException(422, "Tipo inválido")
+    own_account(db, user, data.account_id)
+    if data.kind == "transferencia":
+        if not data.to_account_id or data.to_account_id == data.account_id:
+            raise HTTPException(422, "Transferência precisa de conta de destino diferente")
+        own_account(db, user, data.to_account_id)
+    own_category(db, user, data.category_id)
+    tx = Transaction(user_id=user.id, **data.model_dump())
+    db.add(tx)
+    db.commit()
+    db.refresh(tx)
+    return tx_out(tx)
+
+
+@app.delete("/transactions/{tx_id}")
+def delete_transaction(tx_id: int, user: User = Depends(current_user), db: DBSession = Depends(get_db)):
+    tx = db.get(Transaction, tx_id)
+    if tx is None or tx.user_id != user.id:
+        raise HTTPException(404, "Lançamento não encontrado")
+    db.delete(tx)
+    db.commit()
+    return {"ok": True}
+
+
+# ---------- dashboard ----------
+@app.get("/dashboard")
+def dashboard(month: str = Query(default_factory=lambda: date.today().strftime("%Y-%m")),
+              user: User = Depends(current_user), db: DBSession = Depends(get_db)):
+    start, end = month_range(month)
+    rows = db.execute(
+        select(Transaction.kind, func.sum(Transaction.amount_cents))
+        .where(Transaction.user_id == user.id, Transaction.date >= start, Transaction.date < end,
+               Transaction.kind.in_(["entrada", "saida"]))
+        .group_by(Transaction.kind)
+    ).all()
+    totals = {kind: amount or 0 for kind, amount in rows}
+    income, expense = totals.get("entrada", 0), totals.get("saida", 0)
+
+    by_category = db.execute(
+        select(Category.name, func.sum(Transaction.amount_cents))
+        .join(Category, Transaction.category_id == Category.id, isouter=True)
+        .where(Transaction.user_id == user.id, Transaction.kind == "saida",
+               Transaction.date >= start, Transaction.date < end)
+        .group_by(Category.name)
+        .order_by(func.sum(Transaction.amount_cents).desc())
+    ).all()
+
+    daily = db.execute(
+        select(Transaction.date, func.sum(Transaction.amount_cents))
+        .where(Transaction.user_id == user.id, Transaction.kind == "saida",
+               Transaction.date >= start, Transaction.date < end)
+        .group_by(Transaction.date).order_by(Transaction.date)
+    ).all()
+
+    days_in_month = (end - start).days
+    today = date.today()
+    elapsed = min(max((today - start).days + 1, 1), days_in_month) if start <= today < end else days_in_month
+    projected_expense = round(expense / elapsed * days_in_month) if expense else 0
+
+    accounts = db.scalars(select(Account).where(Account.user_id == user.id)).all()
+    return {
+        "month": month,
+        "income_cents": income,
+        "expense_cents": expense,
+        "result_cents": income - expense,
+        "projected_expense_cents": projected_expense,
+        "projected_result_cents": income - projected_expense,
+        "daily_average_expense_cents": round(expense / elapsed) if expense else 0,
+        "savings_rate_percent": round((income - expense) / income * 100, 1) if income else None,
+        "by_category": [{"category": name or "Sem categoria", "amount_cents": amount}
+                        for name, amount in by_category],
+        "daily_expense": [{"date": d.isoformat(), "amount_cents": amount} for d, amount in daily],
+        "accounts": [{"id": a.id, "name": a.name, "currency": a.currency,
+                      "balance_cents": account_balance(db, a)} for a in accounts],
+    }
+
+
+# ---------- orcamentos ----------
+@app.get("/budgets")
+def list_budgets(month: str = Query(default_factory=lambda: date.today().strftime("%Y-%m")),
+                 user: User = Depends(current_user), db: DBSession = Depends(get_db)):
+    start, end = month_range(month)
+    budgets = db.scalars(select(Budget).where(Budget.user_id == user.id)).all()
+    result = []
+    for budget in budgets:
+        category = db.get(Category, budget.category_id)
+        spent = db.scalar(
+            select(func.sum(Transaction.amount_cents)).where(
+                Transaction.user_id == user.id, Transaction.kind == "saida",
+                Transaction.category_id == budget.category_id,
+                Transaction.date >= start, Transaction.date < end)) or 0
+        result.append({
+            "id": budget.id, "category_id": budget.category_id,
+            "category": category.name if category else "?",
+            "monthly_limit_cents": budget.monthly_limit_cents,
+            "spent_cents": spent,
+            "percent": round(spent / budget.monthly_limit_cents * 100, 1)
+                       if budget.monthly_limit_cents else None,
+        })
+    return result
+
+
+@app.post("/budgets")
+def upsert_budget(data: BudgetIn, user: User = Depends(current_user), db: DBSession = Depends(get_db)):
+    own_category(db, user, data.category_id)
+    budget = db.scalar(select(Budget).where(Budget.user_id == user.id,
+                                            Budget.category_id == data.category_id))
+    if budget is None:
+        budget = Budget(user_id=user.id, category_id=data.category_id)
+        db.add(budget)
+    budget.monthly_limit_cents = data.monthly_limit_cents
+    db.commit()
+    db.refresh(budget)
+    return {"id": budget.id, "category_id": budget.category_id,
+            "monthly_limit_cents": budget.monthly_limit_cents}
+
+
+# ---------- objetivos ----------
+def goal_out(goal: Goal):
+    remaining = max(goal.target_cents - goal.saved_cents, 0)
+    monthly_needed = None
+    months_left = None
+    if goal.deadline and remaining:
+        today = date.today()
+        months_left = max((goal.deadline.year - today.year) * 12
+                          + goal.deadline.month - today.month, 1)
+        monthly_needed = math.ceil(remaining / months_left)
+    return {
+        "id": goal.id, "name": goal.name, "target_cents": goal.target_cents,
+        "saved_cents": goal.saved_cents, "remaining_cents": remaining,
+        "deadline": goal.deadline.isoformat() if goal.deadline else None,
+        "currency": goal.currency,
+        "progress_percent": round(goal.saved_cents / goal.target_cents * 100, 1)
+                            if goal.target_cents else 0,
+        "months_left": months_left,
+        "monthly_needed_cents": monthly_needed,
+    }
+
+
+@app.get("/goals")
+def list_goals(user: User = Depends(current_user), db: DBSession = Depends(get_db)):
+    goals = db.scalars(select(Goal).where(Goal.user_id == user.id)).all()
+    return [goal_out(g) for g in goals]
+
+
+@app.post("/goals")
+def create_goal(data: GoalIn, user: User = Depends(current_user), db: DBSession = Depends(get_db)):
+    goal = Goal(user_id=user.id, **data.model_dump())
+    db.add(goal)
+    db.commit()
+    db.refresh(goal)
+    return goal_out(goal)
+
+
+@app.patch("/goals/{goal_id}")
+def update_goal(goal_id: int, data: GoalIn, user: User = Depends(current_user),
+                db: DBSession = Depends(get_db)):
+    goal = db.get(Goal, goal_id)
+    if goal is None or goal.user_id != user.id:
+        raise HTTPException(404, "Objetivo não encontrado")
+    for field, value in data.model_dump().items():
+        setattr(goal, field, value)
+    db.commit()
+    db.refresh(goal)
+    return goal_out(goal)
+
+
+@app.delete("/goals/{goal_id}")
+def delete_goal(goal_id: int, user: User = Depends(current_user), db: DBSession = Depends(get_db)):
+    goal = db.get(Goal, goal_id)
+    if goal is None or goal.user_id != user.id:
+        raise HTTPException(404, "Objetivo não encontrado")
+    db.delete(goal)
+    db.commit()
+    return {"ok": True}
+
+
+# ---------- importacao de PDF ----------
+def category_for(db, user, description: str, kind: str) -> Category | None:
+    desc = normalize(description)
+    rules = db.scalars(select(CategoryRule).where(CategoryRule.user_id == user.id)).all()
+    for rule in rules:
+        if rule.pattern and rule.pattern in desc:
+            category = db.get(Category, rule.category_id)
+            if category is not None:
+                return category
+    name = suggest_category_name(description, kind)
+    return db.scalar(select(Category).where(Category.user_id == user.id,
+                                            Category.name == name, Category.kind == kind))
+
+
+@app.post("/import/pdf")
+async def import_pdf_preview(file: UploadFile = File(...),
+                             user: User = Depends(current_user),
+                             db: DBSession = Depends(get_db)):
+    if not (file.filename or "").lower().endswith(".pdf"):
+        raise HTTPException(422, "Envie um arquivo PDF do extrato")
+    content = await file.read()
+    try:
+        items = parse_pdf(content)  # PDF processado em memoria e descartado
+    except Exception:
+        raise HTTPException(422, "Não consegui ler este PDF. Ele pode ser imagem escaneada.")
+    existing = set(db.scalars(select(Transaction.dedupe_hash).where(
+        Transaction.user_id == user.id, Transaction.dedupe_hash.is_not(None))).all())
+    preview = []
+    for item in items:
+        category = category_for(db, user, item["description"], item["kind"])
+        preview.append({
+            "date": item["date"].isoformat(),
+            "description": item["description"],
+            "kind": item["kind"],
+            "amount_cents": item["amount_cents"],
+            "category_id": category.id if category else None,
+            "category_name": category.name if category else None,
+            "duplicate": item["dedupe_hash"] in existing,
+        })
+    return {"count": len(preview), "items": preview}
+
+
+@app.post("/import/confirm")
+def import_confirm(data: ImportConfirmIn, user: User = Depends(current_user),
+                   db: DBSession = Depends(get_db)):
+    own_account(db, user, data.account_id)
+    existing = set(db.scalars(select(Transaction.dedupe_hash).where(
+        Transaction.user_id == user.id, Transaction.dedupe_hash.is_not(None))).all())
+    created = skipped = 0
+    for item in data.items:
+        if item.ignore or item.kind not in ("entrada", "saida"):
+            skipped += 1
+            continue
+        signed = item.amount_cents if item.kind == "entrada" else -item.amount_cents
+        digest = dedupe_hash(item.date, signed, item.description)
+        if digest in existing:
+            skipped += 1
+            continue
+        own_category(db, user, item.category_id)
+        db.add(Transaction(
+            user_id=user.id, account_id=data.account_id, category_id=item.category_id,
+            kind=item.kind, amount_cents=item.amount_cents, date=item.date,
+            description=item.description, source="importacao", dedupe_hash=digest))
+        existing.add(digest)
+        created += 1
+        # Aprende a correcao: descricao -> categoria escolhida na revisao
+        if item.category_id:
+            pattern = learned_pattern(item.description)
+            if pattern:
+                rule = db.scalar(select(CategoryRule).where(
+                    CategoryRule.user_id == user.id, CategoryRule.pattern == pattern))
+                if rule is None:
+                    db.add(CategoryRule(user_id=user.id, pattern=pattern,
+                                        category_id=item.category_id))
+                else:
+                    rule.category_id = item.category_id
+    db.commit()
+    return {"created": created, "skipped": skipped}
+
+
+# ---------- exportacao ----------
+@app.get("/export/csv", response_class=PlainTextResponse)
+def export_csv(user: User = Depends(current_user), db: DBSession = Depends(get_db)):
+    rows = db.execute(
+        select(Transaction, Category.name, Account.name)
+        .join(Category, Transaction.category_id == Category.id, isouter=True)
+        .join(Account, Transaction.account_id == Account.id)
+        .where(Transaction.user_id == user.id)
+        .order_by(Transaction.date)
+    ).all()
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, delimiter=";")
+    writer.writerow(["data", "tipo", "descricao", "categoria", "conta", "valor"])
+    for tx, category_name, account_name in rows:
+        signed = tx.amount_cents if tx.kind == "entrada" else -tx.amount_cents
+        writer.writerow([tx.date.isoformat(), tx.kind, tx.description,
+                         category_name or "", account_name, f"{signed / 100:.2f}"])
+    return PlainTextResponse(buffer.getvalue(), media_type="text/csv",
+                             headers={"Content-Disposition": "attachment; filename=bolso-claro.csv"})

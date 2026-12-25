@@ -1,0 +1,7 @@
+fastapi
+uvicorn[standard]
+sqlalchemy
+pydantic
+pypdf
+python-multipart
+# Para PostgreSQL em producao, adicione: psycopg[binary]
