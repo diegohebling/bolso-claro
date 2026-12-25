@@ -14,7 +14,11 @@ class User(Base):
     __tablename__ = "users"
     id: Mapped[int] = mapped_column(primary_key=True)
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True)
-    password_hash: Mapped[str] = mapped_column(String(255))
+    # Nulo para contas criadas so com Google; email/senha continua opcional.
+    password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # Vinculo com a conta Google (Gmail): "sub" estavel do ID token.
+    google_sub: Mapped[str | None] = mapped_column(
+        String(255), unique=True, index=True, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 

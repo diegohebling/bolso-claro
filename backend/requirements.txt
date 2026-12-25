@@ -7,3 +7,4 @@ pypdf
 python-multipart
 openpyxl
 reportlab
+google-auth

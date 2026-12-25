@@ -95,3 +95,10 @@ tr.dup { opacity: 0.5; }
   .bar-row { grid-template-columns: 84px 1fr 96px; }
   th, td { padding: 7px 8px; }
 }
+
+.google-login { display: grid; justify-items: center; gap: 8px; margin: 18px 0 6px; min-height: 44px; }
+.google-soon { font-size: 13px; margin: 0; }
+.login-divider { display: flex; align-items: center; gap: 10px; color: #9db8c9;
+                 font-size: 13px; margin: 14px 0 4px; }
+.login-divider::before, .login-divider::after { content: ""; flex: 1;
+  border-top: 1px solid #24506e; }

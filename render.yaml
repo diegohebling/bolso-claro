@@ -13,5 +13,7 @@ services:
         value: "3.12.7"
       - key: DATABASE_URL
         sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
       - key: CORS_ORIGINS
         value: https://bolsoclaro.top,https://www.bolsoclaro.top

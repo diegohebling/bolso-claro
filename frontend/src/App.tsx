@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   api, download, fmt, getToken, toCents,
   type Account, type Budget, type Category, type Dashboard,
@@ -58,11 +58,74 @@ export default function App() {
   );
 }
 
+declare global {
+  interface Window {
+    google?: {
+      accounts: {
+        id: {
+          initialize: (opts: {
+            client_id: string;
+            callback: (resp: { credential: string }) => void;
+          }) => void;
+          renderButton: (el: HTMLElement, opts: Record<string, unknown>) => void;
+        };
+      };
+    };
+  }
+}
+
 function Login({ onDone }: { onDone: () => void }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [register, setRegister] = useState(false);
   const [error, setError] = useState("");
+  const [googleEnabled, setGoogleEnabled] = useState<boolean | null>(null);
+  const googleBtn = useRef<HTMLDivElement>(null);
+
+  // Entrar com Google (Gmail): o botao oficial devolve um ID token;
+  // o backend verifica e vincula a conta pelo email verificado.
+  useEffect(() => {
+    let cancelled = false;
+    api<{ google_enabled: boolean; google_client_id: string | null }>("/auth/config")
+      .then((cfg) => {
+        if (cancelled) return;
+        setGoogleEnabled(cfg.google_enabled);
+        if (!cfg.google_enabled || !cfg.google_client_id) return;
+        const start = () => {
+          if (cancelled || !window.google || !googleBtn.current) return;
+          window.google.accounts.id.initialize({
+            client_id: cfg.google_client_id as string,
+            callback: async (resp) => {
+              setError("");
+              try {
+                const data = await api<{ token: string }>("/auth/google", {
+                  method: "POST",
+                  body: JSON.stringify({ credential: resp.credential }),
+                });
+                localStorage.setItem("bolso_token", data.token);
+                onDone();
+              } catch (err) {
+                setError(err instanceof Error ? err.message : "Erro no login com Google");
+              }
+            },
+          });
+          window.google.accounts.id.renderButton(googleBtn.current, {
+            type: "standard", theme: "filled_blue", size: "large",
+            text: "continue_with", shape: "rectangular", locale: "pt-BR",
+            width: 320,
+          });
+        };
+        if (window.google) { start(); return; }
+        const script = document.createElement("script");
+        script.src = "https://accounts.google.com/gsi/client";
+        script.async = true;
+        script.onload = start;
+        script.onerror = () => setError("Não consegui carregar o login do Google");
+        document.head.appendChild(script);
+      })
+      .catch(() => { if (!cancelled) setGoogleEnabled(false); });
+    return () => { cancelled = true; };
+  }, [onDone]);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -82,6 +145,14 @@ function Login({ onDone }: { onDone: () => void }) {
     <div className="login">
       <h1>Bolso Claro</h1>
       <p>Suas entradas, saídas e objetivos, claros em um painel só.</p>
+      <div className="google-login">
+        <div ref={googleBtn} />
+        {googleEnabled === false && (
+          <p className="google-soon">Entrar com Google (Gmail) em ativação.
+            Por enquanto, entre com email e senha abaixo.</p>
+        )}
+      </div>
+      <div className="login-divider"><span>ou com email e senha</span></div>
       <form onSubmit={submit}>
         <input type="email" placeholder="Email" value={email} required
                onChange={(e) => setEmail(e.target.value)} />

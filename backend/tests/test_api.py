@@ -215,3 +215,87 @@ def test_export_excel_e_pdf_por_categoria_e_dia(client, auth):
 
     # Exportacao exige login e nao vaza dados de outro usuario.
     assert client.get("/export/xlsx?month=2026-12").status_code == 401
+
+
+def _fake_google(monkeypatch, claims):
+    import app.main as main
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "teste.apps.googleusercontent.com")
+    monkeypatch.setattr(main, "verify_google_id_token",
+                        lambda credential: claims)
+
+
+def test_google_config_desligado_sem_client_id(client, monkeypatch):
+    monkeypatch.delenv("GOOGLE_CLIENT_ID", raising=False)
+    cfg = client.get("/auth/config").json()
+    assert cfg == {"google_enabled": False, "google_client_id": None}
+    r = client.post("/auth/google", json={"credential": "x"})
+    assert r.status_code == 503
+
+
+def test_google_cria_conta_vinculada_ao_gmail(client, monkeypatch):
+    _fake_google(monkeypatch, {"email": "NovoGmail@Gmail.com",
+                               "email_verified": True, "sub": "google-sub-1"})
+    r = client.post("/auth/google", json={"credential": "token"})
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["email"] == "novogmail@gmail.com"
+    assert data["created"] is True and data["google_linked"] is True
+    headers = {"Authorization": f"Bearer {data['token']}"}
+    me = client.get("/me", headers=headers).json()
+    assert me["email"] == "novogmail@gmail.com" and me["google_linked"] is True
+    # Conta nova ja nasce com categorias e conta principal, isolada.
+    assert len(client.get("/accounts", headers=headers).json()) == 1
+    assert client.get("/transactions", headers=headers).json() == []
+    # Sem senha: login por senha orienta a usar o Google.
+    r2 = client.post("/auth/login", json={"email": "novogmail@gmail.com",
+                                           "password": "qualquer-123"})
+    assert r2.status_code == 401 and "Google" in r2.json()["detail"]
+    # Segundo login com Google entra na mesma conta, sem duplicar.
+    r3 = client.post("/auth/google", json={"credential": "token"}).json()
+    assert r3["created"] is False
+    h3 = {"Authorization": f"Bearer {r3['token']}"}
+    assert client.get("/me", headers=h3).json()["id"] == me["id"]
+
+
+def test_google_vincula_conta_existente_pelo_email(client, auth, monkeypatch):
+    # diego@teste.pl ja existe com senha (fixture auth) e tem dados.
+    antes = client.get("/me", headers=auth).json()
+    assert antes["google_linked"] is False
+    _fake_google(monkeypatch, {"email": "diego@teste.pl",
+                               "email_verified": True, "sub": "google-sub-diego"})
+    r = client.post("/auth/google", json={"credential": "token"})
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["created"] is False and data["google_linked"] is True
+    headers = {"Authorization": f"Bearer {data['token']}"}
+    me = client.get("/me", headers=headers).json()
+    assert me["id"] == antes["id"]  # mesma conta, mesmos dados
+    assert client.get("/transactions", headers=headers).json()
+    # Senha antiga continua funcionando depois do vinculo.
+    r2 = client.post("/auth/login", json={"email": "diego@teste.pl",
+                                           "password": "senha-forte-1"})
+    assert r2.status_code == 200
+
+
+def test_google_email_nao_verificado_e_token_invalido(client, monkeypatch):
+    _fake_google(monkeypatch, {"email": "x@gmail.com",
+                               "email_verified": False, "sub": "sub-x"})
+    assert client.post("/auth/google",
+                       json={"credential": "token"}).status_code == 401
+    import app.main as main
+    def boom(credential):
+        raise ValueError("invalido")
+    monkeypatch.setattr(main, "verify_google_id_token", boom)
+    assert client.post("/auth/google",
+                       json={"credential": "token"}).status_code == 401
+
+
+def test_google_isolamento_entre_usuarios(client, monkeypatch):
+    _fake_google(monkeypatch, {"email": "isolado@gmail.com",
+                               "email_verified": True, "sub": "google-sub-iso"})
+    data = client.post("/auth/google", json={"credential": "token"}).json()
+    headers = {"Authorization": f"Bearer {data['token']}"}
+    # Nao ve lancamentos/objetivos de diego@teste.pl nem exporta dados dele.
+    assert client.get("/transactions", headers=headers).json() == []
+    assert client.get("/goals", headers=headers).json() == []
+    assert "Aluguel" not in client.get("/export/csv", headers=headers).text

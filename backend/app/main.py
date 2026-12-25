@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session as DBSession
 
+from .google_auth import google_client_id, verify_google_id_token
 from .categorize import DEFAULT_CATEGORIES, learned_pattern, normalize, suggest_category_name
 from .db import Base, engine, get_db
 from .models import Account, Budget, Category, CategoryRule, Goal, Session, Transaction, User
@@ -24,9 +25,30 @@ from .security import hash_password, hash_token, new_token, verify_password
 from contextlib import asynccontextmanager
 
 
+def _migrate_users_table():
+    """Migracao leve para bancos ja existentes (Neon): adiciona google_sub
+    e permite password_hash nulo (contas so com Google)."""
+    from sqlalchemy import inspect, text
+    inspector = inspect(engine)
+    if "users" not in inspector.get_table_names():
+        return
+    columns = {c["name"]: c for c in inspector.get_columns("users")}
+    with engine.begin() as conn:
+        if "google_sub" not in columns:
+            conn.execute(text(
+                "ALTER TABLE users ADD COLUMN google_sub VARCHAR(255)"))
+            conn.execute(text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_google_sub "
+                "ON users (google_sub)"))
+        if engine.dialect.name == "postgresql" and not columns["password_hash"]["nullable"]:
+            conn.execute(text(
+                "ALTER TABLE users ALTER COLUMN password_hash DROP NOT NULL"))
+
+
 @asynccontextmanager
 async def lifespan(_app):
     Base.metadata.create_all(engine)
+    _migrate_users_table()
     yield
 
 
@@ -76,6 +98,10 @@ def health():
 class AuthIn(BaseModel):
     email: str
     password: str = Field(min_length=8)
+
+
+class GoogleAuthIn(BaseModel):
+    credential: str
 
 
 class AccountIn(BaseModel):
@@ -167,7 +193,11 @@ def register(data: AuthIn, db: DBSession = Depends(get_db)):
 def login(data: AuthIn, db: DBSession = Depends(get_db)):
     email = data.email.strip().lower()
     user = db.scalar(select(User).where(User.email == email))
-    if user is None or not verify_password(data.password, user.password_hash):
+    if user is None:
+        raise HTTPException(401, "Email ou senha incorretos")
+    if not user.password_hash:
+        raise HTTPException(401, "Esta conta entra com Google. Use o botão Entrar com Google.")
+    if not verify_password(data.password, user.password_hash):
         raise HTTPException(401, "Email ou senha incorretos")
     token = new_token()
     db.add(Session(user_id=user.id, token_hash=hash_token(token)))
@@ -175,9 +205,70 @@ def login(data: AuthIn, db: DBSession = Depends(get_db)):
     return {"token": token, "email": user.email}
 
 
+def _issue_session(db: DBSession, user: User) -> dict:
+    token = new_token()
+    db.add(Session(user_id=user.id, token_hash=hash_token(token)))
+    db.commit()
+    return {"token": token, "email": user.email,
+            "google_linked": bool(user.google_sub)}
+
+
+@app.get("/auth/config")
+def auth_config():
+    """O frontend usa isto para mostrar o botao do Google so quando
+    o Client ID estiver configurado no servidor."""
+    client_id = google_client_id()
+    return {"google_enabled": bool(client_id),
+            "google_client_id": client_id or None}
+
+
+@app.post("/auth/google")
+def google_login(data: GoogleAuthIn, db: DBSession = Depends(get_db)):
+    """Entrar com Google: vincula pelo email verificado do Gmail.
+
+    Se ja existe conta com esse email, entra nela e grava o vinculo
+    (google_sub). Se nao existe, cria a conta ja vinculada, com as
+    categorias e a conta principal padrao. Email/senha segue valendo
+    para quem ja tinha senha."""
+    if not google_client_id():
+        raise HTTPException(503, "Login com Google ainda não configurado")
+    try:
+        claims = verify_google_id_token(data.credential)
+    except Exception:
+        raise HTTPException(401, "Login com Google inválido ou expirado")
+    email = str(claims.get("email") or "").strip().lower()
+    sub = str(claims.get("sub") or "").strip()
+    if not email or "@" not in email or not sub:
+        raise HTTPException(401, "Conta Google sem email válido")
+    if claims.get("email_verified") is not True:
+        raise HTTPException(401, "Email do Google não verificado")
+
+    user = db.scalar(select(User).where(User.google_sub == sub))
+    created = False
+    if user is None:
+        user = db.scalar(select(User).where(User.email == email))
+        if user is None:
+            user = User(email=email, password_hash=None, google_sub=sub)
+            db.add(user)
+            db.commit()
+            db.refresh(user)
+            seed_defaults(db, user)
+            created = True
+        elif user.google_sub and user.google_sub != sub:
+            raise HTTPException(
+                409, "Este email já está vinculado a outra conta Google")
+        else:
+            user.google_sub = sub  # vincula a conta existente ao Gmail
+            db.commit()
+    result = _issue_session(db, user)
+    result["created"] = created
+    return result
+
+
 @app.get("/me")
 def me(user: User = Depends(current_user)):
-    return {"id": user.id, "email": user.email}
+    return {"id": user.id, "email": user.email,
+            "google_linked": bool(user.google_sub)}
 
 
 @app.post("/auth/logout")
