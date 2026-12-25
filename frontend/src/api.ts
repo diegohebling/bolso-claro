@@ -47,8 +47,25 @@ export interface Goal {
   id: number; name: string; target_cents: number; saved_cents: number;
   remaining_cents: number; deadline: string | null; currency: string;
   progress_percent: number; months_left: number | null; monthly_needed_cents: number | null;
+  pace_months_sampled: number; avg_income_cents: number | null;
+  avg_expense_cents: number | null; monthly_net_cents: number | null;
+  months_to_year_end: number; projected_saved_year_end_cents: number | null;
+  months_to_goal_at_pace: number | null; estimated_purchase_date: string | null;
+  on_track_for_deadline: boolean | null;
 }
 export interface ImportItem {
   date: string; description: string; kind: string; amount_cents: number;
   category_id: number | null; category_name: string | null; duplicate: boolean;
+}
+
+export async function download(path: string, filename: string) {
+  const token = getToken();
+  const res = await fetch(`${BASE}${path}`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!res.ok) throw new Error(`Erro ${res.status} ao exportar`);
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement("a");
+  a.href = url; a.download = filename; a.click();
+  URL.revokeObjectURL(url);
 }

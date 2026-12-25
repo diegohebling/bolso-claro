@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import {
-  api, fmt, getToken, toCents,
+  api, download, fmt, getToken, toCents,
   type Account, type Budget, type Category, type Dashboard,
   type Goal, type ImportItem, type Transaction,
 } from "./api";
@@ -12,6 +12,13 @@ const today = () => new Date().toISOString().slice(0, 10);
 
 export default function App() {
   const [logged, setLogged] = useState(!!getToken());
+  const [email, setEmail] = useState("");
+  useEffect(() => {
+    if (!getToken()) return;
+    api<{ email: string }>("/me")
+      .then((me) => { setEmail(me.email); setLogged(true); })
+      .catch(() => { localStorage.removeItem("bolso_token"); setLogged(false); });
+  }, [logged]);
   const [page, setPage] = useState<Page>("dashboard");
   const [month, setMonth] = useState(thisMonth());
 
@@ -22,7 +29,11 @@ export default function App() {
       <header>
         <h1>Bolso Claro</h1>
         <input type="month" value={month} onChange={(e) => setMonth(e.target.value)} />
-        <button className="ghost" onClick={() => { localStorage.removeItem("bolso_token"); setLogged(false); }}>
+        {email && <span className="who">{email}</span>}
+        <button className="ghost" onClick={async () => {
+          try { await api("/auth/logout", { method: "POST" }); } catch { /* sessao ja invalida */ }
+          localStorage.removeItem("bolso_token"); setEmail(""); setLogged(false);
+        }}>
           Sair
         </button>
       </header>
@@ -113,6 +124,10 @@ function DashboardPage({ month }: { month: string }) {
   if (!data) return <p>Carregando…</p>;
   return (
     <section>
+      <p className="exports">
+        <button className="ghost" onClick={() => download(`/export/xlsx?month=${month}`, `bolso-claro-${month}.xlsx`)}>Excel do mês</button>{" "}
+        <button className="ghost" onClick={() => download(`/export/pdf?month=${month}`, `bolso-claro-${month}.pdf`)}>PDF do mês</button>
+      </p>
       <div className="cards">
         <div className="card"><span>Entradas</span><strong className="pos">{fmt(data.income_cents)}</strong></div>
         <div className="card"><span>Saídas</span><strong className="neg">{fmt(data.expense_cents)}</strong></div>
@@ -230,7 +245,11 @@ function TransactionsPage({ month }: { month: string }) {
           ))}
         </tbody>
       </table>
-      <p><a href="/api/export/csv">Exportar tudo em CSV</a></p>
+      <p className="exports">
+        <button className="ghost" onClick={() => download(`/export/xlsx?month=${month}`, `bolso-claro-${month}.xlsx`)}>Baixar Excel do mês</button>{" "}
+        <button className="ghost" onClick={() => download(`/export/pdf?month=${month}`, `bolso-claro-${month}.pdf`)}>Baixar PDF do mês</button>{" "}
+        <button className="ghost" onClick={() => download("/export/csv", "bolso-claro.csv")}>Exportar tudo em CSV</button>
+      </p>
     </section>
   );
 }
@@ -403,9 +422,40 @@ function GoalsPage() {
           <p>
             Faltam {fmt(g.remaining_cents, g.currency)}
             {g.monthly_needed_cents !== null &&
-              ` — guarde ${fmt(g.monthly_needed_cents, g.currency)} por mês` +
+              ` — precisa economizar ${fmt(g.monthly_needed_cents, g.currency)} por mês` +
               (g.months_left ? ` pelos próximos ${g.months_left} meses` : "") +
               (g.deadline ? ` para chegar até ${g.deadline}` : "")}
+          </p>
+          <div className="goal-projection">
+            {g.monthly_net_cents === null ? (
+              <span>Lance suas entradas e gastos mensais para ver a projeção:
+                quanto terá até o fim do ano e quando consegue comprar.</span>
+            ) : (
+              <>
+                <span>Seu ritmo atual: sobram <strong>{fmt(g.monthly_net_cents, g.currency)}/mês</strong>
+                  {" "}(entradas {fmt(g.avg_income_cents ?? 0, g.currency)} −
+                  gastos {fmt(g.avg_expense_cents ?? 0, g.currency)},
+                  média de {g.pace_months_sampled} {g.pace_months_sampled === 1 ? "mês" : "meses"})</span>
+                {g.projected_saved_year_end_cents !== null &&
+                  <span>Até o fim do ano você terá cerca de{" "}
+                    <strong>{fmt(g.projected_saved_year_end_cents, g.currency)}</strong>{" "}
+                    guardados para este objetivo.</span>}
+                {g.estimated_purchase_date
+                  ? <span>No ritmo atual, você consegue comprar em{" "}
+                      <strong>{g.estimated_purchase_date}</strong>
+                      {g.months_to_goal_at_pace !== null &&
+                        ` (daqui a ${g.months_to_goal_at_pace} ${g.months_to_goal_at_pace === 1 ? "mês" : "meses"})`}
+                      {g.on_track_for_deadline === false &&
+                        " — depois do prazo que você definiu; aumente o aporte mensal para antecipar."}
+                      {g.on_track_for_deadline === true && " — dentro do prazo. Continue assim."}
+                    </span>
+                  : <span>No ritmo atual não sobra dinheiro no mês, então ainda não há
+                      data estimada de compra. Reduza gastos ou aumente entradas
+                      para a projeção aparecer.</span>}
+              </>
+            )}
+          </div>
+          <p>
             {" "}
             <button className="ghost" onClick={async () => {
               await api(`/goals/${g.id}`, { method: "DELETE" }); load();

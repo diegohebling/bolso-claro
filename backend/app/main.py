@@ -1,11 +1,15 @@
+import calendar
 import csv
 import io
 import math
+import os
 from datetime import date
+from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import PlainTextResponse, Response
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session as DBSession
@@ -14,6 +18,7 @@ from .categorize import DEFAULT_CATEGORIES, learned_pattern, normalize, suggest_
 from .db import Base, engine, get_db
 from .models import Account, Budget, Category, CategoryRule, Goal, Session, Transaction, User
 from .parser import dedupe_hash, parse_pdf
+from .reports import build_pdf, build_xlsx
 from .security import hash_password, hash_token, new_token, verify_password
 
 from contextlib import asynccontextmanager
@@ -25,13 +30,46 @@ async def lifespan(_app):
     yield
 
 
-app = FastAPI(title="Bolso Claro API", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="Bolso Claro API", version="0.2.0", lifespan=lifespan)
+
+_DEFAULT_ORIGINS = [
+    "https://bolsoclaro.top",
+    "https://www.bolsoclaro.top",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+]
+_env_origins = [o.strip() for o in os.environ.get("CORS_ORIGINS", "").split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    allow_origins=_DEFAULT_ORIGINS + _env_origins,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+class ApiPrefixMiddleware:
+    """Frontend chama /api/...; as rotas vivem na raiz. Reescreve o caminho."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http":
+            path = scope.get("path", "")
+            if path == "/api" or path.startswith("/api/"):
+                scope = dict(scope)
+                scope["path"] = path[4:] or "/"
+                if scope.get("raw_path"):
+                    scope["raw_path"] = scope["path"].encode()
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(ApiPrefixMiddleware)
+
+
+@app.get("/health")
+def health():
+    return {"ok": True, "app": "bolso-claro"}
 
 
 # ---------- schemas ----------
@@ -140,6 +178,18 @@ def login(data: AuthIn, db: DBSession = Depends(get_db)):
 @app.get("/me")
 def me(user: User = Depends(current_user)):
     return {"id": user.id, "email": user.email}
+
+
+@app.post("/auth/logout")
+def logout(authorization: str = Header(default=""),
+           user: User = Depends(current_user), db: DBSession = Depends(get_db)):
+    token = authorization.removeprefix("Bearer ").strip()
+    session = db.scalar(select(Session).where(
+        Session.token_hash == hash_token(token), Session.user_id == user.id))
+    if session is not None:
+        db.delete(session)
+        db.commit()
+    return {"ok": True}
 
 
 # ---------- helpers ----------
@@ -373,15 +423,72 @@ def upsert_budget(data: BudgetIn, user: User = Depends(current_user), db: DBSess
 
 
 # ---------- objetivos ----------
-def goal_out(goal: Goal):
+def _add_months(d: date, months: int) -> date:
+    total = (d.year * 12 + (d.month - 1)) + months
+    year, month = divmod(total, 12)
+    month += 1
+    day = min(d.day, calendar.monthrange(year, month)[1])
+    return date(year, month, day)
+
+
+def monthly_pace(db: DBSession, user: User, today: date | None = None) -> dict:
+    """Ritmo mensal real: media de (entradas - saidas) dos meses com
+    lancamentos nos ultimos 6 meses, incluindo o mes atual."""
+    today = today or date.today()
+    window_start = _add_months(date(today.year, today.month, 1), -5)
+    rows = db.execute(
+        select(Transaction.date, Transaction.kind,
+               func.sum(Transaction.amount_cents))
+        .where(Transaction.user_id == user.id,
+               Transaction.kind.in_(["entrada", "saida"]),
+               Transaction.date >= window_start,
+               Transaction.date <= today)
+        .group_by(Transaction.date, Transaction.kind)
+    ).all()
+    per_month: dict[tuple[int, int], dict[str, int]] = {}
+    for tx_date, kind, amount in rows:
+        bucket = per_month.setdefault((tx_date.year, tx_date.month),
+                                      {"entrada": 0, "saida": 0})
+        bucket[kind] += amount or 0
+    months = len(per_month)
+    if not months:
+        return {"months_sampled": 0, "avg_income_cents": None,
+                "avg_expense_cents": None, "monthly_net_cents": None}
+    avg_income = round(sum(m["entrada"] for m in per_month.values()) / months)
+    avg_expense = round(sum(m["saida"] for m in per_month.values()) / months)
+    return {"months_sampled": months, "avg_income_cents": avg_income,
+            "avg_expense_cents": avg_expense,
+            "monthly_net_cents": avg_income - avg_expense}
+
+
+def goal_out(goal: Goal, pace: dict | None = None, today: date | None = None):
+    today = today or date.today()
+    pace = pace or {"months_sampled": 0, "avg_income_cents": None,
+                    "avg_expense_cents": None, "monthly_net_cents": None}
     remaining = max(goal.target_cents - goal.saved_cents, 0)
     monthly_needed = None
     months_left = None
     if goal.deadline and remaining:
-        today = date.today()
         months_left = max((goal.deadline.year - today.year) * 12
                           + goal.deadline.month - today.month, 1)
         monthly_needed = math.ceil(remaining / months_left)
+
+    net = pace["monthly_net_cents"]
+    # Meses de economia ate 31/12, contando o mes atual.
+    months_to_year_end = 12 - today.month + 1
+    projected_year_end = None
+    estimated_date = None
+    months_to_goal = None
+    if remaining == 0:
+        estimated_date = today
+        months_to_goal = 0
+        projected_year_end = goal.saved_cents
+    elif net is not None:
+        projected_year_end = max(goal.saved_cents + net * months_to_year_end, 0)
+        if net > 0:
+            months_to_goal = math.ceil(remaining / net)
+            estimated_date = _add_months(today, months_to_goal)
+
     return {
         "id": goal.id, "name": goal.name, "target_cents": goal.target_cents,
         "saved_cents": goal.saved_cents, "remaining_cents": remaining,
@@ -391,13 +498,27 @@ def goal_out(goal: Goal):
                             if goal.target_cents else 0,
         "months_left": months_left,
         "monthly_needed_cents": monthly_needed,
+        # Ritmo real pelos gastos/entradas cadastrados
+        "pace_months_sampled": pace["months_sampled"],
+        "avg_income_cents": pace["avg_income_cents"],
+        "avg_expense_cents": pace["avg_expense_cents"],
+        "monthly_net_cents": net,
+        # Projecoes pedidas: fim do ano e quando consegue comprar
+        "months_to_year_end": months_to_year_end,
+        "projected_saved_year_end_cents": projected_year_end,
+        "months_to_goal_at_pace": months_to_goal,
+        "estimated_purchase_date": estimated_date.isoformat() if estimated_date else None,
+        "on_track_for_deadline": (
+            bool(estimated_date and goal.deadline and estimated_date <= goal.deadline)
+            if goal.deadline else None),
     }
 
 
 @app.get("/goals")
 def list_goals(user: User = Depends(current_user), db: DBSession = Depends(get_db)):
+    pace = monthly_pace(db, user)
     goals = db.scalars(select(Goal).where(Goal.user_id == user.id)).all()
-    return [goal_out(g) for g in goals]
+    return [goal_out(g, pace) for g in goals]
 
 
 @app.post("/goals")
@@ -406,7 +527,7 @@ def create_goal(data: GoalIn, user: User = Depends(current_user), db: DBSession 
     db.add(goal)
     db.commit()
     db.refresh(goal)
-    return goal_out(goal)
+    return goal_out(goal, monthly_pace(db, user))
 
 
 @app.patch("/goals/{goal_id}")
@@ -419,7 +540,7 @@ def update_goal(goal_id: int, data: GoalIn, user: User = Depends(current_user),
         setattr(goal, field, value)
     db.commit()
     db.refresh(goal)
-    return goal_out(goal)
+    return goal_out(goal, monthly_pace(db, user))
 
 
 @app.delete("/goals/{goal_id}")
@@ -531,3 +652,81 @@ def export_csv(user: User = Depends(current_user), db: DBSession = Depends(get_d
                          category_name or "", account_name, f"{signed / 100:.2f}"])
     return PlainTextResponse(buffer.getvalue(), media_type="text/csv",
                              headers={"Content-Disposition": "attachment; filename=bolso-claro.csv"})
+
+
+# ---------- frontend compilado (producao: mesmo servico/dominio) ----------
+_frontend_dist = Path(os.environ.get(
+    "FRONTEND_DIST",
+    Path(__file__).resolve().parents[2] / "frontend" / "dist"))
+def _report_data(db: DBSession, user: User, month: str):
+    """Agrupamentos do periodo, so do usuario logado: por categoria e por dia."""
+    start, end = month_range(month)
+    base = (Transaction.user_id == user.id,
+            Transaction.date >= start, Transaction.date < end)
+    totals = {kind: amount or 0 for kind, amount in db.execute(
+        select(Transaction.kind, func.sum(Transaction.amount_cents))
+        .where(*base, Transaction.kind.in_(["entrada", "saida"]))
+        .group_by(Transaction.kind)).all()}
+    summary = {"income_cents": totals.get("entrada", 0),
+               "expense_cents": totals.get("saida", 0)}
+    summary["result_cents"] = summary["income_cents"] - summary["expense_cents"]
+
+    by_category = [{"category": name or "Sem categoria", "amount_cents": amount}
+                   for name, amount in db.execute(
+                       select(Category.name, func.sum(Transaction.amount_cents))
+                       .join(Category, Transaction.category_id == Category.id,
+                             isouter=True)
+                       .where(*base, Transaction.kind == "saida")
+                       .group_by(Category.name)
+                       .order_by(func.sum(Transaction.amount_cents).desc())).all()]
+
+    daily_map: dict[str, dict] = {}
+    for tx_date, kind, amount in db.execute(
+            select(Transaction.date, Transaction.kind,
+                   func.sum(Transaction.amount_cents))
+            .where(*base, Transaction.kind.in_(["entrada", "saida"]))
+            .group_by(Transaction.date, Transaction.kind)
+            .order_by(Transaction.date)).all():
+        day = daily_map.setdefault(tx_date.isoformat(),
+                                   {"date": tx_date.isoformat(),
+                                    "income_cents": 0, "expense_cents": 0})
+        day["income_cents" if kind == "entrada" else "expense_cents"] += amount or 0
+    daily = [daily_map[d] for d in sorted(daily_map)]
+
+    transactions = []
+    for tx, category_name, account_name in db.execute(
+            select(Transaction, Category.name, Account.name)
+            .join(Category, Transaction.category_id == Category.id, isouter=True)
+            .join(Account, Transaction.account_id == Account.id)
+            .where(*base).order_by(Transaction.date, Transaction.id)).all():
+        signed = tx.amount_cents if tx.kind == "entrada" else -tx.amount_cents
+        transactions.append({"date": tx.date.isoformat(), "kind": tx.kind,
+                             "description": tx.description,
+                             "category": category_name, "account": account_name,
+                             "signed_cents": signed})
+    return summary, by_category, daily, transactions
+
+
+@app.get("/export/xlsx")
+def export_xlsx(month: str = Query(default_factory=lambda: date.today().strftime("%Y-%m")),
+                user: User = Depends(current_user), db: DBSession = Depends(get_db)):
+    content = build_xlsx(month, *_report_data(db, user, month))
+    return Response(content, media_type=(
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+        headers={"Content-Disposition":
+                 f"attachment; filename=bolso-claro-{month}.xlsx"})
+
+
+@app.get("/export/pdf")
+def export_pdf(month: str = Query(default_factory=lambda: date.today().strftime("%Y-%m")),
+               user: User = Depends(current_user), db: DBSession = Depends(get_db)):
+    content = build_pdf(month, *_report_data(db, user, month))
+    return Response(content, media_type="application/pdf",
+                    headers={"Content-Disposition":
+                             f"attachment; filename=bolso-claro-{month}.pdf"})
+
+
+# Frontend compilado precisa ser o ultimo mount (depois de todas as rotas).
+if _frontend_dist.is_dir():
+    app.mount("/", StaticFiles(directory=str(_frontend_dist), html=True),
+              name="frontend")

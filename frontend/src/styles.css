@@ -1,55 +1,97 @@
+/* Bolso Claro — painel financeiro proprio: barra lateral escura azul-petroleo,
+   acento ambar, numeros tabulares. Nada a ver com o layout do Polones Pratico. */
 :root {
-  --bg: #f6f7f9; --card: #ffffff; --text: #17202a; --muted: #667085;
-  --accent: #0e7c5b; --accent-dark: #0a5c44; --danger: #c0392b; --warn: #e67e22;
-  --border: #e2e6ea;
+  --bg: #eef1f4; --card: #ffffff; --text: #14202b; --muted: #5d6b7a;
+  --sidebar: #0d2536; --sidebar-2: #12344a; --accent: #b7791f;
+  --accent-dark: #96620f; --teal: #0f766e; --danger: #b3261e; --warn: #d97706;
+  --border: #d8e0e7;
 }
 * { box-sizing: border-box; }
-body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-       background: var(--bg); color: var(--text); }
-.layout { max-width: 960px; margin: 0 auto; padding: 16px; }
-header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-header h1 { margin: 0; font-size: 24px; color: var(--accent-dark); flex: 1; }
-nav { display: flex; gap: 8px; flex-wrap: wrap; margin: 16px 0; }
-nav button { background: var(--card); border: 1px solid var(--border); color: var(--text); }
-nav button.active { background: var(--accent); color: #fff; border-color: var(--accent); }
-button { background: var(--accent); color: #fff; border: 0; border-radius: 8px;
+body { margin: 0; font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+       background: var(--bg); color: var(--text);
+       font-variant-numeric: tabular-nums; }
+.layout { display: grid; min-height: 100vh;
+          grid-template-columns: 240px 1fr;
+          grid-template-areas: "head main" "nav main" "nav foot";
+          grid-template-rows: auto 1fr auto; }
+header { grid-area: head; background: linear-gradient(180deg, var(--sidebar), var(--sidebar-2));
+         color: #eaf2f8; padding: 28px 20px 8px; display: flex;
+         flex-direction: column; gap: 16px; align-items: stretch; }
+header h1 { margin: 0; font-size: 26px; letter-spacing: .2px; color: #fff; }
+header h1::after { content: "painel financeiro"; display: block; font-size: 12px;
+                   font-weight: 400; color: #9db8c9; margin-top: 2px;
+                   text-transform: uppercase; letter-spacing: 2px; }
+header input[type="month"] { background: #0a1d2c; color: #eaf2f8; border-color: #24506e; }
+.who { color: #9db8c9; font-size: 13px; word-break: break-all; }
+header button.ghost { color: #c7d8e4; border-color: #24506e; }
+nav { grid-area: nav; background: var(--sidebar-2); display: flex;
+      flex-direction: column; gap: 4px; padding: 12px 20px 28px; }
+nav button { background: transparent; border: 0; color: #c7d8e4; text-align: left;
+             border-radius: 6px; padding: 10px 12px; }
+nav button:hover { background: #16405c; color: #fff; }
+nav button.active { background: var(--accent); color: #fff; }
+main { grid-area: main; padding: 28px 32px; max-width: 1080px; width: 100%;
+       margin: 0 auto; }
+footer { grid-area: foot; color: var(--muted); font-size: 13px;
+         padding: 0 32px 24px; max-width: 1080px; margin: 0 auto; width: 100%; }
+button { background: var(--teal); color: #fff; border: 0; border-radius: 6px;
          padding: 9px 16px; font-size: 15px; cursor: pointer; }
-button:hover { background: var(--accent-dark); }
+button:hover { background: #0b5f58; }
 button.ghost { background: transparent; color: var(--muted); border: 1px solid var(--border); }
-input, select { padding: 9px 12px; border: 1px solid var(--border); border-radius: 8px;
-                font-size: 15px; background: #fff; max-width: 100%; }
-.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
-.card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
-.card span { display: block; color: var(--muted); font-size: 13px; margin-bottom: 6px; }
-.card strong { font-size: 20px; }
-.pos { color: var(--accent); }
+button.ghost:hover { background: #e6ecf1; }
+input, select { padding: 9px 12px; border: 1px solid var(--border); border-radius: 6px;
+                font-size: 15px; background: #fff; max-width: 100%; color: var(--text); }
+h2 { font-size: 18px; margin: 26px 0 12px; color: var(--sidebar); }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
+.card { background: var(--card); border: 1px solid var(--border);
+        border-top: 3px solid var(--sidebar); border-radius: 8px; padding: 14px; }
+.card span { display: block; color: var(--muted); font-size: 12px; margin-bottom: 6px;
+             text-transform: uppercase; letter-spacing: 1px; }
+.card strong { font-size: 21px; }
+.pos { color: var(--teal); }
 .neg { color: var(--danger); }
 .error { color: var(--danger); }
-.ok { color: var(--accent-dark); }
-.bars { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
-.bar-row { display: grid; grid-template-columns: 110px 1fr 110px; gap: 10px;
+.ok { color: var(--teal); }
+.bars { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 14px; }
+.bar-row { display: grid; grid-template-columns: 130px 1fr 120px; gap: 10px;
            align-items: center; margin: 6px 0; font-size: 14px; }
 .bar-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bar-value { text-align: right; }
-.bar-track { background: var(--border); border-radius: 999px; height: 12px; overflow: hidden; }
-.bar-fill { background: var(--accent); height: 100%; border-radius: 999px; }
+.bar-track { background: #e3eaf0; border-radius: 4px; height: 12px; overflow: hidden; }
+.bar-fill { background: var(--sidebar-2); height: 100%; }
 .bar-fill.warn { background: var(--warn); }
 .bar-fill.over { background: var(--danger); }
 .row-form { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
 table { width: 100%; border-collapse: collapse; background: var(--card);
-        border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
-th, td { padding: 9px 12px; text-align: left; border-bottom: 1px solid var(--border);
-         font-size: 14px; }
+        border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+th { background: var(--sidebar); color: #eaf2f8; text-align: left; }
+th, td { padding: 9px 12px; border-bottom: 1px solid var(--border); font-size: 14px; }
 tr.dup { opacity: 0.5; }
 .budget { background: var(--card); border: 1px solid var(--border);
-          border-radius: 12px; padding: 14px; margin-bottom: 12px; }
+          border-left: 4px solid var(--accent); border-radius: 8px;
+          padding: 16px; margin-bottom: 12px; }
+.budget .bar-fill { background: var(--accent); }
 .budget-head { display: flex; justify-content: space-between; gap: 12px;
                flex-wrap: wrap; margin-bottom: 8px; }
-.login { max-width: 380px; margin: 10vh auto; padding: 24px; background: var(--card);
-         border: 1px solid var(--border); border-radius: 16px; text-align: center; }
-.login form { display: grid; gap: 10px; margin: 16px 0; }
-footer { color: var(--muted); font-size: 13px; margin-top: 32px; }
-@media (max-width: 600px) {
-  .bar-row { grid-template-columns: 80px 1fr 90px; }
+.goal-projection { display: grid; gap: 6px; background: #f4f8fa;
+                   border: 1px dashed var(--border); border-radius: 8px;
+                   padding: 12px; margin: 10px 0; font-size: 14px; }
+.login { max-width: 400px; margin: 10vh auto; padding: 32px; background: var(--sidebar);
+         color: #eaf2f8; border-radius: 12px; text-align: center;
+         box-shadow: 0 18px 40px rgba(13, 37, 54, .35); }
+.login h1 { color: #fff; margin-bottom: 4px; }
+.login p { color: #9db8c9; }
+.login form { display: grid; gap: 10px; margin: 18px 0; }
+.login button[type="submit"] { background: var(--accent); }
+.login button[type="submit"]:hover { background: var(--accent-dark); }
+.login button.ghost { color: #c7d8e4; border-color: #24506e; }
+@media (max-width: 760px) {
+  .layout { grid-template-columns: 1fr; grid-template-areas: "head" "nav" "main" "foot"; }
+  header { flex-direction: row; align-items: center; flex-wrap: wrap; padding: 16px; }
+  header h1 { flex: 1; font-size: 21px; }
+  nav { flex-direction: row; flex-wrap: wrap; margin-top: 0; padding: 0 16px 14px;
+        background: var(--sidebar-2); }
+  main { padding: 18px 16px; }
+  .bar-row { grid-template-columns: 84px 1fr 96px; }
   th, td { padding: 7px 8px; }
 }

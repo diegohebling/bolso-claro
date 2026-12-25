@@ -1,0 +1,17 @@
+# Bolso Claro no Render Free (sem cartao). Banco: Neon Free via DATABASE_URL.
+services:
+  - type: web
+    name: bolso-claro
+    runtime: python
+    plan: free
+    region: frankfurt
+    buildCommand: cd frontend && npm ci && npm run build && cd ../backend && pip install -r requirements.txt
+    startCommand: cd backend && uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.7"
+      - key: DATABASE_URL
+        sync: false
+      - key: CORS_ORIGINS
+        value: https://bolsoclaro.top,https://www.bolsoclaro.top

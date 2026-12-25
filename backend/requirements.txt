@@ -1,7 +1,9 @@
 fastapi
 uvicorn[standard]
 sqlalchemy
+psycopg[binary]
 pydantic
 pypdf
 python-multipart
-# Para PostgreSQL em producao, adicione: psycopg[binary]
+openpyxl
+reportlab

@@ -124,3 +124,94 @@ def test_isolamento_entre_usuarios(client, auth):
     r = client.post("/auth/register", json={"email": "outra@teste.pl", "password": "senha-forte-2"})
     other = {"Authorization": f"Bearer {r.json()['token']}"}
     assert client.get("/transactions", headers=other).json() == []
+
+
+def test_objetivo_projecao_fim_de_ano_e_data_compra(client, auth):
+    # Ritmo ja lancado nos testes acima (dez/2026): entradas 770000,
+    # saidas 300000 + 12345 importados = 312345 -> sobram 457655/mes.
+    goals = client.get("/goals", headers=auth).json()
+    carro = [g for g in goals if g["name"] == "Carro"][0]
+    assert carro["pace_months_sampled"] >= 1
+    assert carro["monthly_net_cents"] == 457655
+    assert carro["avg_income_cents"] == 770000
+    assert carro["avg_expense_cents"] == 312345
+    # Faltam 2400000; a 457655/mes sao ceil(2400000/457655)=6 meses.
+    assert carro["months_to_goal_at_pace"] == 6
+    assert carro["estimated_purchase_date"] is not None
+    # Projecao fim de ano: guardado + ritmo * meses ate dezembro (incl. atual)
+    expected = 600000 + 457655 * carro["months_to_year_end"]
+    assert carro["projected_saved_year_end_cents"] == expected
+    assert carro["monthly_needed_cents"] > 0
+
+
+def test_objetivo_sem_ritmo_sem_data(client):
+    r = client.post("/auth/register", json={"email": "semritmo@teste.pl",
+                                            "password": "senha-forte-3"})
+    headers = {"Authorization": f"Bearer {r.json()['token']}"}
+    goal = client.post("/goals", headers=headers, json={
+        "name": "Computador", "target_cents": 500000, "saved_cents": 0}).json()
+    assert goal["monthly_net_cents"] is None
+    assert goal["estimated_purchase_date"] is None
+    assert goal["projected_saved_year_end_cents"] is None
+
+
+def test_objetivo_atingido_e_api_prefix(client, auth):
+    goal = client.post("/api/goals", headers=auth, json={
+        "name": "Reserva", "target_cents": 100000, "saved_cents": 100000}).json()
+    assert goal["remaining_cents"] == 0
+    assert goal["months_to_goal_at_pace"] == 0
+    assert goal["estimated_purchase_date"] is not None
+    assert client.get("/api/health").json()["ok"] is True
+
+
+def test_isolamento_completo_e_logout(client, auth):
+    # Usuario B nao ve nada do usuario A e nao apaga dados dele.
+    r = client.post("/auth/register", json={"email": "b@teste.pl",
+                                            "password": "senha-forte-9"})
+    b = {"Authorization": f"Bearer {r.json()['token']}"}
+    assert client.get("/me", headers=b).json()["email"] == "b@teste.pl"
+    assert client.get("/transactions", headers=b).json() == []
+    assert client.get("/goals", headers=b).json() == []
+    assert client.get("/budgets", headers=b).json() == []
+    dash_b = client.get("/dashboard", headers=b).json()
+    assert dash_b["income_cents"] == 0 and dash_b["expense_cents"] == 0
+    assert len(client.get("/accounts", headers=b).json()) == 1  # so a dele
+    tx_a = client.get("/transactions", headers=auth).json()[0]
+    goal_a = client.get("/goals", headers=auth).json()[0]
+    assert client.delete(f"/transactions/{tx_a['id']}", headers=b).status_code == 404
+    assert client.delete(f"/goals/{goal_a['id']}", headers=b).status_code == 404
+    assert "Aluguel" not in client.get("/export/csv", headers=b).text
+    # Logout invalida a sessao no servidor.
+    assert client.post("/auth/logout", headers=b).json() == {"ok": True}
+    assert client.get("/me", headers=b).status_code == 401
+
+
+def test_export_excel_e_pdf_por_categoria_e_dia(client, auth):
+    import io as _io
+    from openpyxl import load_workbook
+    from pypdf import PdfReader
+
+    r = client.get("/export/xlsx?month=2026-12", headers=auth)
+    assert r.status_code == 200
+    assert "spreadsheetml" in r.headers["content-type"]
+    wb = load_workbook(_io.BytesIO(r.content))
+    assert {"Resumo", "Gastos por categoria", "Soma por dia",
+            "Lançamentos"} <= set(wb.sheetnames)
+    cats = {row[0].value: row[1].value
+            for row in wb["Gastos por categoria"].iter_rows(min_row=2)}
+    assert cats["Moradia"] == 3000.00
+    assert cats["TOTAL"] == 3123.45
+    days = {row[0].value: (row[1].value, row[2].value)
+            for row in wb["Soma por dia"].iter_rows(min_row=2)}
+    assert days["2026-12-01"] == (7700.00, 0)
+    assert days["2026-12-02"] == (0, 3000.00)
+
+    r = client.get("/export/pdf?month=2026-12", headers=auth)
+    assert r.status_code == 200 and r.content.startswith(b"%PDF")
+    text = "".join(page.extract_text() or ""
+                   for page in PdfReader(_io.BytesIO(r.content)).pages)
+    assert "Gastos por categoria" in text and "Moradia" in text
+    assert "Soma por dia" in text and "2026-12-02" in text
+
+    # Exportacao exige login e nao vaza dados de outro usuario.
+    assert client.get("/export/xlsx?month=2026-12").status_code == 401

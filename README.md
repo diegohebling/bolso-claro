@@ -74,7 +74,13 @@ cd backend
 - Importação de PDF com parser genérico (formatos PL/BR), detecção de
   duplicados, tela de revisão e regras que aprendem das correções.
 - Orçamentos mensais por categoria com alerta visual em 80% e 100%.
-- Objetivos com progresso, valor faltante e aporte mensal necessário.
+- Objetivos (carro, computador etc.) com progresso, quanto economizar por
+  mês para o prazo, projeção de quanto terá guardado até o fim do ano e
+  data estimada de compra no ritmo atual, calculados das entradas e gastos
+  mensais cadastrados (média dos meses com lançamentos, últimos 6).
+- Login/cadastro com sessão persistente no aparelho, logout que invalida a
+  sessão no servidor e isolamento completo: cada usuário só vê as próprias
+  contas, lançamentos, orçamentos, objetivos e importações.
 - Exportação CSV de todos os lançamentos.
 
 ## Próximos passos
@@ -84,6 +90,28 @@ cd backend
 2. Recorrências (aluguel, salário, assinaturas) e parcelamentos.
 3. Cartão de crédito com fatura, fechamento e vencimento.
 4. Relatórios: fixas x variáveis, 50/30/20, comparativo de 12 meses.
-5. PWA instalável e, depois, hospedagem gratuita/barata + domínio no Dynadot
-   (compra só com aprovação de nome e preço).
+5. PWA instalável.
 6. Se validar no uso pessoal: abrir para outros usuários com plano Premium.
+
+
+## Publicação gratuita (bolsoclaro.top)
+
+Custo zero, sem cartão e sem IA paga:
+
+1. **Neon Free** (Postgres persistente): criar projeto e copiar a
+   `DATABASE_URL`. O backend normaliza `postgres://`/`postgresql://` para
+   `postgresql+psycopg://` e cria as tabelas na subida (migração inicial).
+2. **Render Free** (serviço web): conectar o repo privado
+   `diegohebling/bolso-claro`; o `render.yaml` já define build
+   (frontend React compilado + dependências Python), start com uvicorn na
+   porta `$PORT` e health check `/api/health`. Definir `DATABASE_URL` nas
+   variáveis de ambiente. O mesmo serviço serve o painel compilado e a API
+   em `/api`, no mesmo domínio. Plano free dorme após ~15 min sem acesso;
+   a primeira visita pode levar cerca de 1 minuto para acordar.
+3. **Domínio**: adicionar `bolsoclaro.top` como custom domain no Render e
+   apontar o DNS (zona gratuita na Cloudflare com nameservers trocados na
+   Dynadot, ou registros indicados pelo Render direto na Dynadot). HTTPS é
+   emitido pelo Render/Cloudflare.
+
+Layout: painel financeiro com barra lateral escura azul-petróleo e acento
+âmbar, identidade própria, diferente do Polonês Prático.
