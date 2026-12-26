@@ -1,10 +1,10 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
-  api, clearToken, convertInputCents, CURRENCY_SYMBOLS, download, fmtMoney,
-  getToken, maskMoneyInput, setToken, toCents,
+  api, clearToken, convertCents, convertInputCents, CURRENCY_SYMBOLS, download,
+  fmtMoney, getToken, maskMoneyInput, setToken, toCents,
   type Account, type Budget, type Category, type Dashboard,
   type Goal, type ImportItem, type Payslip, type PayslipPreview,
-  type PitTracking, type Rates, type Transaction,
+  type PitTracking, type Rates, type SimplePlan, type Transaction,
 } from "./api";
 import {
   CURRENCIES, LANGS, localeOf, translator,
@@ -542,6 +542,167 @@ function PitTracker({ pit }: { pit?: PitTracking | null }) {
   );
 }
 
+/** Area simples: salario liquido, despesas fixas, sobra automatica,
+ *  guardado em conta (manual) e metas reprogramadas pela sobra. */
+function SimplePlanSection({ initial }: { initial?: SimplePlan }) {
+  const { t, money, currency, rates, lang } = usePrefs();
+  const [plan, setPlan] = useState<SimplePlan | null>(initial ?? null);
+  const [error, setError] = useState("");
+  const [salary, setSalary] = useState("");
+  const [saved, setSaved] = useState("");
+  const [fixedName, setFixedName] = useState("");
+  const [fixedAmount, setFixedAmount] = useState("");
+
+  useEffect(() => {
+    if (!initial) api<SimplePlan>("/simple-plan").then(setPlan).catch(() => {});
+  }, [initial]);
+
+  // Prefill dos campos na moeda de exibicao, com mascara de moeda.
+  const prefill = (cents: number) => maskMoneyInput(
+    String(Math.round(convertCents(cents, "PLN", currency,
+                                   rates?.rates ?? null) / 100)));
+  useEffect(() => {
+    if (!plan) return;
+    setSalary(plan.manual_net_salary_cents !== null
+      ? prefill(plan.manual_net_salary_cents) : "");
+    setSaved(plan.saved_balance_cents ? prefill(plan.saved_balance_cents) : "");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [plan?.manual_net_salary_cents, plan?.saved_balance_cents, currency]);
+
+  if (!plan) return null;
+
+  const toPln = (value: string) => convertInputCents(
+    toCents(value), currency, "PLN", rates?.rates ?? null);
+  const run = async (fn: () => Promise<SimplePlan>) => {
+    setError("");
+    try { setPlan(await fn()); }
+    catch (err) { setError(err instanceof Error ? err.message : "Erro"); }
+  };
+  const saveSettings = (netSalary: number | null, savedBalance: number) =>
+    run(() => api<SimplePlan>("/simple-plan/settings", {
+      method: "PUT",
+      body: JSON.stringify({ net_salary_cents: netSalary,
+                             saved_balance_cents: savedBalance }),
+    }));
+
+  return (
+    <div className="simple-plan">
+      <h2>{t("simpleTitle")}</h2>
+      <p className="muted">{t("simpleText")}</p>
+      <div className="cards">
+        <div className="card"><span>{t("simpleSalary")}</span>
+          <strong className="pos">{money(plan.net_salary_cents)}</strong>
+          <div className="muted">
+            {plan.net_salary_source === "holerite"
+              ? `${t("simpleSalaryFromPayslip")} ${plan.net_salary_month}`
+              : plan.net_salary_source === "manual"
+                ? t("simpleSalaryManual") : t("simpleSalaryNone")}
+          </div></div>
+        <div className="card"><span>{t("simpleFixedTotal")}</span>
+          <strong className="neg">{money(plan.fixed_total_cents)}</strong></div>
+        <div className="card"><span>{t("simpleLeftover")}</span>
+          <strong className={plan.leftover_cents >= 0 ? "pos" : "neg"}>
+            {money(plan.leftover_cents)}</strong>
+          {plan.leftover_cents < 0 && (
+            <div className="muted">{t("simpleLeftoverNeg")}{" "}
+              {money(-plan.leftover_cents)}</div>)}</div>
+        <div className="card"><span>{t("simpleSaved")}</span>
+          <strong>{money(plan.saved_balance_cents)}</strong>
+          <div className="muted">{t("simpleSavedNote")}</div></div>
+      </div>
+
+      <form className="row-form" onSubmit={(e) => {
+        e.preventDefault();
+        const cents = toPln(salary);
+        if (cents === null) { setError(t("rateUnavailable")); return; }
+        saveSettings(cents, plan.saved_balance_cents);
+      }}>
+        <MoneyInput placeholder={`${t("simpleSalaryEdit")} ${t("inCurrency")} ${currency} (${CURRENCY_SYMBOLS[currency]})`}
+                    value={salary} onChange={setSalary} />
+        <button type="submit">{t("simpleSave")}</button>
+        {plan.manual_net_salary_cents !== null && (
+          <button type="button" className="ghost"
+                  onClick={() => saveSettings(null, plan.saved_balance_cents)}>
+            {t("simpleSalaryUsePayslip")}</button>)}
+      </form>
+
+      <h3>{t("simpleFixed")}</h3>
+      {plan.fixed_expenses.length ? (
+        <table><tbody>
+          {plan.fixed_expenses.map((f) => (
+            <tr key={f.id}>
+              <td>{f.name}</td>
+              <td className="neg amount-cell">−{money(f.amount_cents, f.currency)}</td>
+              <td><button className="ghost" onClick={() => run(() =>
+                api<SimplePlan>(`/fixed-expenses/${f.id}`, { method: "DELETE" }))}>
+                {t("delete")}</button></td>
+            </tr>
+          ))}
+        </tbody></table>
+      ) : <p>{t("simpleNoFixed")}</p>}
+      <form className="row-form" onSubmit={(e) => {
+        e.preventDefault();
+        const cents = toPln(fixedAmount);
+        if (cents === null) { setError(t("rateUnavailable")); return; }
+        run(async () => {
+          const next = await api<SimplePlan>("/fixed-expenses", {
+            method: "POST",
+            body: JSON.stringify({ name: fixedName, amount_cents: cents }),
+          });
+          setFixedName(""); setFixedAmount("");
+          return next;
+        });
+      }}>
+        <input placeholder={t("simpleFixedNamePh")} value={fixedName} required
+               onChange={(e) => setFixedName(e.target.value)} />
+        <MoneyInput placeholder={`${t("amount")} ${t("inCurrency")} ${currency} (${CURRENCY_SYMBOLS[currency]}), ex.: 3.000,00`}
+                    value={fixedAmount} required onChange={setFixedAmount} />
+        <button type="submit">{t("simpleAddFixed")}</button>
+      </form>
+
+      <form className="row-form" onSubmit={(e) => {
+        e.preventDefault();
+        const cents = toPln(saved);
+        if (cents === null) { setError(t("rateUnavailable")); return; }
+        saveSettings(plan.manual_net_salary_cents, cents);
+      }}>
+        <MoneyInput placeholder={`${t("simpleSavedEdit")} ${t("inCurrency")} ${currency} (${CURRENCY_SYMBOLS[currency]})`}
+                    value={saved} onChange={setSaved} />
+        <button type="submit">{t("simpleSave")}</button>
+      </form>
+      {error && <p className="error">{error}</p>}
+
+      <h3>{t("simpleGoals")}</h3>
+      {plan.goals.length ? plan.goals.map((g) => (
+        <div key={g.id} className="budget">
+          <div className="budget-head">
+            <strong>{g.name}</strong>
+            <span>{money(g.saved_cents, g.currency)} {t("of")}{" "}
+              {money(g.target_cents, g.currency)} ({g.progress_percent}%)</span>
+          </div>
+          <div className="bar-track">
+            <div className="bar-fill"
+                 style={{ width: `${Math.min(g.progress_percent, 100)}%` }} />
+          </div>
+          {g.remaining_cents === 0 ? (
+            <p className="ok">{t("simpleGoalDone")}</p>
+          ) : g.months_to_goal !== null && g.estimated_date ? (
+            <p>{money(g.monthly_allocation_cents, g.currency)}{" "}
+              {t("simpleGoalMonthly")} · {t("remaining")}{" "}
+              {money(g.remaining_cents, g.currency)} · {t("simpleGoalDate")}{" "}
+              <strong>{g.months_to_goal}{" "}
+                {g.months_to_goal === 1 ? t("month") : t("months")}</strong>{" "}
+              ({new Date(`${g.estimated_date}T00:00:00`).toLocaleDateString(
+                localeOf(lang), { month: "short", year: "numeric" })})</p>
+          ) : (
+            <p>{t("simpleGoalNoLeftover")}</p>
+          )}
+        </div>
+      )) : <p>{t("simpleNoGoals")}</p>}
+    </div>
+  );
+}
+
 function DashboardPage({ month }: { month: string }) {
   const { t, money, lang } = usePrefs();
   const [data, setData] = useState<Dashboard | null>(null);
@@ -554,25 +715,7 @@ function DashboardPage({ month }: { month: string }) {
   return (
     <section>
       <Converter />
-      <p className="exports">
-        <button className="ghost" onClick={() => download(`/export/xlsx?month=${month}`, `bolso-claro-${month}.xlsx`)}>{t("excelMonth")}</button>{" "}
-        <button className="ghost" onClick={() => download(`/export/pdf?month=${month}`, `bolso-claro-${month}.pdf`)}>{t("pdfMonth")}</button>
-      </p>
-      <div className="cards">
-        <div className="card"><span>{t("income")}</span><strong className="pos">{money(data.income_cents)}</strong></div>
-        <div className="card"><span>{t("expenses")}</span><strong className="neg">{money(data.expense_cents)}</strong></div>
-        <div className="card"><span>{t("result")}</span><strong>{money(data.result_cents)}</strong></div>
-        <div className="card"><span>{t("projected")}</span><strong>{money(data.projected_expense_cents)}</strong></div>
-        <div className="card"><span>{t("dailyAvg")}</span><strong>{money(data.daily_average_expense_cents)}</strong></div>
-        <div className="card"><span>{t("savings")}</span>
-          <strong>{data.savings_rate_percent === null ? "—" : `${data.savings_rate_percent}%`}</strong></div>
-      </div>
-      <h2>{t("accounts")}</h2>
-      <div className="cards">
-        {data.accounts.map((a) => (
-          <div key={a.id} className="card"><span>{a.name}</span><strong>{money(a.balance_cents, a.currency)}</strong></div>
-        ))}
-      </div>
+      <SimplePlanSection initial={data.simple_plan} />
       <h2>{t("monthlyNetTitle")}</h2>
       {data.monthly_net.length ? (
         <div className="monthly-net">
@@ -586,14 +729,10 @@ function DashboardPage({ month }: { month: string }) {
         </div>
       ) : <p>{t("monthlyNetNone")}</p>}
       <PitTracker pit={data.pit} />
-      <h2>{t("byCategory")}</h2>
-      {data.by_category.length
-        ? <Bars items={data.by_category.map((c) => ({ label: c.category, value: c.amount_cents }))} />
-        : <p>{t("noExpenses")}</p>}
-      <h2>{t("byDay")}</h2>
-      {data.daily_expense.length
-        ? <Bars items={data.daily_expense.map((d) => ({ label: d.date.slice(8), value: d.amount_cents }))} />
-        : <p>{t("noData")}</p>}
+      <p className="exports">
+        <button className="ghost" onClick={() => download(`/export/xlsx?month=${month}`, `bolso-claro-${month}.xlsx`)}>{t("excelMonth")}</button>{" "}
+        <button className="ghost" onClick={() => download(`/export/pdf?month=${month}`, `bolso-claro-${month}.pdf`)}>{t("pdfMonth")}</button>
+      </p>
     </section>
   );
 }

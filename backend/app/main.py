@@ -20,8 +20,8 @@ from sqlalchemy.orm import Session as DBSession
 from .google_auth import google_client_id, verify_google_id_token
 from .categorize import DEFAULT_CATEGORIES, learned_pattern, normalize, suggest_category_name
 from .db import Base, engine, get_db
-from .models import (Account, Budget, Category, CategoryRule, Goal, Payslip,
-                     Session, Transaction, User)
+from .models import (Account, Budget, Category, CategoryRule, FixedExpense,
+                     Goal, Payslip, Session, SimpleSettings, Transaction, User)
 from .parser import dedupe_hash, parse_pdf
 from .payslip import parse_payslip_pdf
 from .pit import pit_tracking
@@ -214,6 +214,18 @@ class GoalIn(BaseModel):
     saved_cents: int = 0
     deadline: date | None = None
     currency: str = "PLN"
+
+
+class FixedExpenseIn(BaseModel):
+    name: str
+    amount_cents: int = Field(gt=0)
+    currency: str = "PLN"
+
+
+class SimpleSettingsIn(BaseModel):
+    # None = usar o liquido do holerite mais recente.
+    net_salary_cents: int | None = Field(default=None, ge=0)
+    saved_balance_cents: int = Field(default=0, ge=0)
 
 
 class ImportItem(BaseModel):
@@ -461,6 +473,141 @@ def month_range(month: str) -> tuple[date, date]:
     return start, end
 
 
+# ---------- area simples: salario, fixas, sobra, metas ----------
+def _simple_settings(db: DBSession, user: User) -> SimpleSettings:
+    settings = db.scalar(select(SimpleSettings).where(
+        SimpleSettings.user_id == user.id))
+    if settings is None:
+        settings = SimpleSettings(user_id=user.id)
+        db.add(settings)
+        db.commit()
+        db.refresh(settings)
+    return settings
+
+
+def simple_plan(db: DBSession, user: User, today: date | None = None) -> dict:
+    """Visao limpa do mes: salario liquido, despesas fixas, sobra
+    automatica, guardado em conta (manual) e metas reprogramadas
+    com base na sobra (dividida entre as metas ainda nao atingidas)."""
+    today = today or date.today()
+    settings = _simple_settings(db, user)
+    fixed = db.scalars(select(FixedExpense).where(
+        FixedExpense.user_id == user.id).order_by(FixedExpense.id)).all()
+    fixed_total = sum(f.amount_cents for f in fixed)
+
+    if settings.net_salary_cents is not None:
+        net_salary, source, salary_month = settings.net_salary_cents, "manual", None
+    else:
+        latest = db.scalar(select(Payslip).where(
+            Payslip.user_id == user.id, Payslip.currency == "PLN")
+            .order_by(Payslip.month.desc()))
+        if latest is not None:
+            net_salary, source, salary_month = latest.net_cents, "holerite", latest.month
+        else:
+            net_salary, source, salary_month = 0, "nenhum", None
+    leftover = net_salary - fixed_total
+
+    goals = db.scalars(select(Goal).where(Goal.user_id == user.id)
+                       .order_by(Goal.id)).all()
+    active = [g for g in goals if g.target_cents > g.saved_cents]
+    # Sobra dividida igualmente entre as metas ativas; com uma meta
+    # so, ela recebe a sobra inteira.
+    allocation = leftover // len(active) if active and leftover > 0 else 0
+    goal_rows = []
+    for goal in goals:
+        remaining = max(goal.target_cents - goal.saved_cents, 0)
+        months = estimated = None
+        if remaining == 0:
+            months, estimated = 0, today
+        elif allocation > 0:
+            months = math.ceil(remaining / allocation)
+            estimated = _add_months(today, months)
+        goal_rows.append({
+            "id": goal.id, "name": goal.name,
+            "target_cents": goal.target_cents,
+            "saved_cents": goal.saved_cents,
+            "remaining_cents": remaining,
+            "currency": goal.currency,
+            "progress_percent": round(goal.saved_cents / goal.target_cents * 100, 1)
+                                if goal.target_cents else 0,
+            "monthly_allocation_cents": allocation if remaining else 0,
+            "months_to_goal": months,
+            "estimated_date": estimated.isoformat() if estimated else None,
+        })
+    return {
+        "currency": "PLN",
+        "net_salary_cents": net_salary,
+        "net_salary_source": source,  # manual | holerite | nenhum
+        "net_salary_month": salary_month,
+        "manual_net_salary_cents": settings.net_salary_cents,
+        "fixed_expenses": [{"id": f.id, "name": f.name,
+                            "amount_cents": f.amount_cents,
+                            "currency": f.currency} for f in fixed],
+        "fixed_total_cents": fixed_total,
+        "leftover_cents": leftover,
+        "saved_balance_cents": settings.saved_balance_cents,
+        "goals": goal_rows,
+    }
+
+
+@app.get("/simple-plan")
+def get_simple_plan(user: User = Depends(current_user),
+                    db: DBSession = Depends(get_db)):
+    return simple_plan(db, user)
+
+
+@app.put("/simple-plan/settings")
+def put_simple_settings(data: SimpleSettingsIn,
+                        user: User = Depends(current_user),
+                        db: DBSession = Depends(get_db)):
+    settings = _simple_settings(db, user)
+    settings.net_salary_cents = data.net_salary_cents
+    settings.saved_balance_cents = data.saved_balance_cents
+    db.commit()
+    return simple_plan(db, user)
+
+
+@app.post("/fixed-expenses")
+def create_fixed_expense(data: FixedExpenseIn,
+                         user: User = Depends(current_user),
+                         db: DBSession = Depends(get_db)):
+    name = data.name.strip()
+    if not name:
+        raise HTTPException(422, "Dê um nome para a despesa fixa")
+    expense = FixedExpense(user_id=user.id, name=name,
+                           amount_cents=data.amount_cents,
+                           currency=data.currency)
+    db.add(expense)
+    db.commit()
+    return simple_plan(db, user)
+
+
+@app.patch("/fixed-expenses/{expense_id}")
+def update_fixed_expense(expense_id: int, data: FixedExpenseIn,
+                         user: User = Depends(current_user),
+                         db: DBSession = Depends(get_db)):
+    expense = db.get(FixedExpense, expense_id)
+    if expense is None or expense.user_id != user.id:
+        raise HTTPException(404, "Despesa fixa não encontrada")
+    expense.name = data.name.strip() or expense.name
+    expense.amount_cents = data.amount_cents
+    expense.currency = data.currency
+    db.commit()
+    return simple_plan(db, user)
+
+
+@app.delete("/fixed-expenses/{expense_id}")
+def delete_fixed_expense(expense_id: int,
+                         user: User = Depends(current_user),
+                         db: DBSession = Depends(get_db)):
+    expense = db.get(FixedExpense, expense_id)
+    if expense is None or expense.user_id != user.id:
+        raise HTTPException(404, "Despesa fixa não encontrada")
+    db.delete(expense)
+    db.commit()
+    return simple_plan(db, user)
+
+
 # ---------- contas e categorias ----------
 @app.get("/accounts")
 def list_accounts(user: User = Depends(current_user), db: DBSession = Depends(get_db)):
@@ -608,6 +755,8 @@ def dashboard(month: str = Query(default_factory=lambda: date.today().strftime("
                          "currency": p.currency} for p in payslips],
         # Base do PIT acumulada no ano vs limite de 120.000 zl (faixa 32%).
         "pit": pit_tracking(payslips),
+        # Area simples: salario liquido, fixas, sobra, guardado, metas.
+        "simple_plan": simple_plan(db, user),
         "income_cents": income,
         "expense_cents": expense,
         "result_cents": income - expense,
@@ -755,9 +904,27 @@ def goal_out(goal: Goal, pace: dict | None = None, today: date | None = None):
     }
 
 
+def goals_pace(db: DBSession, user: User) -> dict:
+    """Ritmo das metas: se a area simples esta em uso (salario manual
+    ou despesas fixas cadastradas), a sobra dela manda e as metas se
+    reprogramam sozinhas; senao vale a media dos lancamentos."""
+    settings = db.scalar(select(SimpleSettings).where(
+        SimpleSettings.user_id == user.id))
+    has_fixed = db.scalar(select(FixedExpense.id).where(
+        FixedExpense.user_id == user.id)) is not None
+    if has_fixed or (settings is not None
+                     and settings.net_salary_cents is not None):
+        plan = simple_plan(db, user)
+        return {"months_sampled": 0,
+                "avg_income_cents": plan["net_salary_cents"],
+                "avg_expense_cents": plan["fixed_total_cents"],
+                "monthly_net_cents": plan["leftover_cents"]}
+    return monthly_pace(db, user)
+
+
 @app.get("/goals")
 def list_goals(user: User = Depends(current_user), db: DBSession = Depends(get_db)):
-    pace = monthly_pace(db, user)
+    pace = goals_pace(db, user)
     goals = db.scalars(select(Goal).where(Goal.user_id == user.id)).all()
     return [goal_out(g, pace) for g in goals]
 
@@ -768,7 +935,7 @@ def create_goal(data: GoalIn, user: User = Depends(current_user), db: DBSession 
     db.add(goal)
     db.commit()
     db.refresh(goal)
-    return goal_out(goal, monthly_pace(db, user))
+    return goal_out(goal, goals_pace(db, user))
 
 
 @app.patch("/goals/{goal_id}")
@@ -781,7 +948,7 @@ def update_goal(goal_id: int, data: GoalIn, user: User = Depends(current_user),
         setattr(goal, field, value)
     db.commit()
     db.refresh(goal)
-    return goal_out(goal, monthly_pace(db, user))
+    return goal_out(goal, goals_pace(db, user))
 
 
 @app.delete("/goals/{goal_id}")

@@ -87,6 +87,11 @@ cd backend
   sessão no servidor e isolamento completo: cada usuário só vê as próprias
   contas, lançamentos, orçamentos, objetivos e importações.
 - Exportação CSV de todos os lançamentos.
+- Area simples "Meu mes" no painel: salario liquido (do holerite
+  mais recente ou informado manualmente), despesas fixas cadastradas
+  pelo usuario, sobra automatica, guardado em conta informado
+  manualmente e metas reprogramadas com base na sobra (dividida entre
+  as metas ativas). O painel nao foca mais em despesas por categoria.
 
 ## Próximos passos
 

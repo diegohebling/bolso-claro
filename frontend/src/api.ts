@@ -160,10 +160,32 @@ export interface PitYear {
   crossing_month: string | null; crossing_within_year: boolean;
 }
 export interface PitTracking { limit_cents: number; years: PitYear[] }
+export interface FixedExpense {
+  id: number; name: string; amount_cents: number; currency: string;
+}
+export interface SimpleGoal {
+  id: number; name: string; target_cents: number; saved_cents: number;
+  remaining_cents: number; currency: string; progress_percent: number;
+  monthly_allocation_cents: number; months_to_goal: number | null;
+  estimated_date: string | null;
+}
+export interface SimplePlan {
+  currency: string;
+  net_salary_cents: number;
+  net_salary_source: "manual" | "holerite" | "nenhum";
+  net_salary_month: string | null;
+  manual_net_salary_cents: number | null;
+  fixed_expenses: FixedExpense[];
+  fixed_total_cents: number;
+  leftover_cents: number;
+  saved_balance_cents: number;
+  goals: SimpleGoal[];
+}
 export interface Dashboard {
   month: string;
   monthly_net: { month: string; net_cents: number; currency: string }[];
   pit: PitTracking;
+  simple_plan: SimplePlan;
   income_cents: number; expense_cents: number; result_cents: number;
   projected_expense_cents: number; projected_result_cents: number;
   daily_average_expense_cents: number; savings_rate_percent: number | null;

@@ -302,3 +302,9 @@ header .selectors select option { color: #14202b; }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }
 }
+
+/* Area simples: salario, fixas, sobra, guardado e metas. */
+.simple-plan h3 { margin: 1.1rem 0 0.5rem; }
+.simple-plan table { width: 100%; }
+.simple-plan td { overflow-wrap: anywhere; }
+.simple-plan .row-form { margin-top: 0.6rem; }

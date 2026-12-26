@@ -705,3 +705,73 @@ def test_pit_sem_rubricas_estima_zus_e_ignora_outra_moeda(client):
     assert month["zus_estimated"] is True
     assert month["zus_cents"] == round(1189299 * 0.1371)
     assert month["base_cents"] == 1189299 - month["zus_cents"] - 25000
+
+
+def test_area_simples_sobra_e_metas_reprogramadas(client):
+    r = client.post("/auth/register", json={
+        "email": "simples@teste.pl", "password": "senha-forte-1"})
+    h = {"Authorization": f"Bearer {r.json()['token']}"}
+    # Sem holerite e sem salario manual: sobra zero, fonte nenhuma.
+    plan = client.get("/simple-plan", headers=h).json()
+    assert plan["net_salary_source"] == "nenhum"
+    assert plan["leftover_cents"] == 0
+    # Salario manual 7.700, guardado em conta 5.000 (manual).
+    plan = client.put("/simple-plan/settings", headers=h, json={
+        "net_salary_cents": 770000, "saved_balance_cents": 500000}).json()
+    assert plan["net_salary_cents"] == 770000
+    assert plan["net_salary_source"] == "manual"
+    assert plan["saved_balance_cents"] == 500000
+    # Despesas fixas do orcamento do Diego: 3.000 + 80 + 250 + 500.
+    for name, cents in [("Aluguel", 300000), ("Celular", 8000),
+                        ("Zona de baixa emissao", 25000), ("Diesel", 50000)]:
+        plan = client.post("/fixed-expenses", headers=h, json={
+            "name": name, "amount_cents": cents}).json()
+    assert plan["fixed_total_cents"] == 383000
+    assert plan["leftover_cents"] == 387000  # sobra automatica
+    # Meta de 38.700 com sobra de 3.870/mes: 10 meses.
+    client.post("/goals", headers=h, json={
+        "name": "Carro", "target_cents": 3870000, "saved_cents": 0})
+    plan = client.get("/simple-plan", headers=h).json()
+    goal = plan["goals"][0]
+    assert goal["monthly_allocation_cents"] == 387000
+    assert goal["months_to_goal"] == 10
+    assert goal["estimated_date"] is not None
+    # Aba de objetivos usa a mesma sobra como ritmo.
+    goals = client.get("/goals", headers=h).json()
+    assert goals[0]["monthly_net_cents"] == 387000
+    assert goals[0]["months_to_goal_at_pace"] == 10
+    # Segunda meta ativa divide a sobra e reprograma as duas.
+    client.post("/goals", headers=h, json={
+        "name": "Reserva", "target_cents": 1935000, "saved_cents": 0})
+    plan = client.get("/simple-plan", headers=h).json()
+    assert [g["monthly_allocation_cents"] for g in plan["goals"]] == [193500, 193500]
+    assert plan["goals"][0]["months_to_goal"] == 20
+    # Excluir uma fixa aumenta a sobra na hora.
+    diesel = [f for f in plan["fixed_expenses"] if f["name"] == "Diesel"][0]
+    plan = client.delete(f"/fixed-expenses/{diesel['id']}", headers=h).json()
+    assert plan["leftover_cents"] == 437000
+    # Dashboard carrega a area simples.
+    dash = client.get("/dashboard", headers=h).json()
+    assert dash["simple_plan"]["leftover_cents"] == 437000
+    # Isolamento: outro usuario nao ve nem apaga as fixas.
+    r2 = client.post("/auth/register", json={
+        "email": "outro-simples@teste.pl", "password": "senha-forte-1"})
+    h2 = {"Authorization": f"Bearer {r2.json()['token']}"}
+    assert client.get("/simple-plan", headers=h2).json()["fixed_expenses"] == []
+    assert client.delete(
+        f"/fixed-expenses/{plan['fixed_expenses'][0]['id']}",
+        headers=h2).status_code == 404
+
+
+def test_area_simples_salario_do_holerite(client):
+    r = client.post("/auth/register", json={
+        "email": "simples-holerite@teste.pl", "password": "senha-forte-1"})
+    h = {"Authorization": f"Bearer {r.json()['token']}"}
+    client.post("/payslips", headers=h, json={
+        "month": "2026-11", "currency": "PLN", "gross_cents": 1189299,
+        "net_cents": 776402, "deductions": [], "earnings": []})
+    plan = client.get("/simple-plan", headers=h).json()
+    assert plan["net_salary_source"] == "holerite"
+    assert plan["net_salary_month"] == "2026-11"
+    assert plan["net_salary_cents"] == 776402
+    assert plan["leftover_cents"] == 776402

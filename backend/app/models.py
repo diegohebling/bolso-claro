@@ -112,6 +112,36 @@ class Payslip(Base):
         DateTime(timezone=True), default=now, onupdate=now)
 
 
+class FixedExpense(Base):
+    """Despesa fixa mensal da area simples (aluguel, celular, diesel...).
+
+    A sobra do mes = salario liquido - soma das despesas fixas, e as
+    metas sao reprogramadas com base nessa sobra."""
+    __tablename__ = "fixed_expenses"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    amount_cents: Mapped[int] = mapped_column(Integer)
+    currency: Mapped[str] = mapped_column(String(3), default="PLN")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class SimpleSettings(Base):
+    """Area simples: salario liquido manual (opcional; sem ele vale o
+    liquido do holerite mais recente) e quanto ja tem guardado em
+    conta, informado manualmente pelo usuario."""
+    __tablename__ = "simple_settings"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id"), unique=True, index=True)
+    net_salary_cents: Mapped[int | None] = mapped_column(
+        Integer, nullable=True)
+    saved_balance_cents: Mapped[int] = mapped_column(Integer, default=0)
+    currency: Mapped[str] = mapped_column(String(3), default="PLN")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=now, onupdate=now)
+
+
 class CategoryRule(Base):
     """Regra aprendida: se a descricao contem o padrao, usa esta categoria."""
     __tablename__ = "category_rules"
