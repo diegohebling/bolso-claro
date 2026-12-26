@@ -81,6 +81,43 @@ export function fmtMoney(
 export const toCents = (value: string) =>
   Math.round(parseFloat(value.replace(/\./g, "").replace(",", ".")) * 100) || 0;
 
+/** Mascara de moeda pt-BR ao digitar: so numeros viram valor inteiro
+ *  agrupado com ponto e centavos com virgula. Ex.: digitar 100000
+ *  mostra 100.000,00 (cem mil, nao mil). Para centavos, digite a
+ *  virgula e os centavos: 123,45. */
+export function maskMoneyInput(value: string): string {
+  const cleaned = value.replace(/[^\d,]/g, "");
+  if (!cleaned) return "";
+  const comma = cleaned.indexOf(",");
+  const intDigits = (comma === -1 ? cleaned : cleaned.slice(0, comma))
+    .replace(/^0+(?=\d)/, "");
+  const decDigits = comma === -1
+    ? "00"
+    : cleaned.slice(comma + 1).replace(/,/g, "").slice(0, 2).padEnd(2, "0");
+  const grouped = (intDigits || "0").replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+  return `${grouped},${decDigits}`;
+}
+
+export const CURRENCY_SYMBOLS: Record<string, string> = {
+  BRL: "R$", USD: "$", EUR: "€", PLN: "zł",
+};
+
+/** Converte centavos digitados na moeda de exibicao para a moeda
+ *  guardada (PLN, ou a moeda da conta). Retorna null se a cotacao
+ *  ainda nao chegou, para nunca salvar valor sem converter. */
+export function convertInputCents(
+  cents: number, fromCurrency: string, toCurrency: string,
+  rates: Record<string, number> | null,
+): number | null {
+  if (fromCurrency === toCurrency) return cents;
+  if (!rates) return null;
+  const perPln = (cur: string) => (cur === "PLN" ? 1 : rates[cur]);
+  const from = perPln(fromCurrency);
+  const to = perPln(toCurrency);
+  if (!from || !to) return null;
+  return Math.round((cents / from) * to);
+}
+
 export interface Account { id: number; name: string; kind: string; currency: string; balance_cents: number }
 export interface Category { id: number; name: string; kind: string }
 export interface Transaction {

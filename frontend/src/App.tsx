@@ -1,6 +1,7 @@
-import { createContext, useContext, useEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
-  api, clearToken, download, fmtMoney, getToken, setToken, toCents,
+  api, clearToken, convertInputCents, CURRENCY_SYMBOLS, download, fmtMoney,
+  getToken, maskMoneyInput, setToken, toCents,
   type Account, type Budget, type Category, type Dashboard,
   type Goal, type ImportItem, type Payslip, type PayslipPreview,
   type PitTracking, type Rates, type Transaction,
@@ -26,6 +27,44 @@ function stored<T extends string>(key: string, allowed: T[], fallback: T): T {
     const v = localStorage.getItem(key) as T | null;
     return v && allowed.includes(v) ? v : fallback;
   } catch { return fallback; }
+}
+
+/** Campo de dinheiro com mascara pt-BR ao digitar: 100000 vira
+ *  100.000,00. O valor digitado esta na moeda de exibicao selecionada;
+ *  quem salva converte para a moeda guardada (PLN/conta). */
+function MoneyInput({ value, onChange, placeholder, required, ariaLabel }: {
+  value: string; onChange: (v: string) => void;
+  placeholder?: string; required?: boolean; ariaLabel?: string;
+}) {
+  const ref = useRef<HTMLInputElement>(null);
+  const caret = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (el && caret.current !== null && document.activeElement === el) {
+      try { el.setSelectionRange(caret.current, caret.current); } catch { /* webview */ }
+    }
+    caret.current = null;
+  }, [value]);
+  return (
+    <input ref={ref} inputMode="decimal" autoComplete="off" value={value}
+           placeholder={placeholder} required={required} aria-label={ariaLabel}
+           onChange={(e) => {
+             const raw = e.target.value;
+             const pos = e.target.selectionStart ?? raw.length;
+             const masked = maskMoneyInput(raw);
+             // Reposiciona o cursor apos os mesmos digitos/virgula que
+             // estavam antes dele, para continuar digitando o inteiro
+             // antes dos centavos automaticos (,00).
+             const significant = raw.slice(0, pos).replace(/[^\d,]/g, "").length;
+             let seen = 0; let next = masked.length;
+             for (let i = 0; i < masked.length; i++) {
+               if (/[\d,]/.test(masked[i])) seen++;
+               if (seen >= significant) { next = i + 1; break; }
+             }
+             caret.current = significant === 0 ? 0 : next;
+             onChange(masked);
+           }} />
+  );
 }
 
 function Selectors() {
@@ -313,12 +352,12 @@ function Bars({ items, currency = "PLN" }: { items: { label: string; value: numb
 function Converter() {
   const { t, rates, refreshRates, lang } = usePrefs();
   // Comeca sempre 1 para 1: valor 1, mesma moeda dos dois lados.
-  const [amount, setAmount] = useState("1");
+  const [amount, setAmount] = useState("1,00");
   const [from, setFrom] = useState<DisplayCurrency>("PLN");
   const [to, setTo] = useState<DisplayCurrency>("PLN");
   useEffect(() => { refreshRates(); }, []);
   const locale = localeOf(lang);
-  const value = parseFloat(amount.replace(/\s/g, "").replace(",", ".")) || 0;
+  const value = toCents(amount) / 100;
   const perPln = (c: string) => (c === "PLN" ? 1 : rates?.rates[c]);
   const fromRate = perPln(from);
   const toRate = perPln(to);
@@ -334,8 +373,8 @@ function Converter() {
   return (
     <div className="converter" aria-label={t("converterTitle")}>
       <div className="converter-row">
-        <input inputMode="decimal" value={amount} aria-label={t("converterAmount")}
-               onChange={(e) => setAmount(e.target.value)} />
+        <MoneyInput value={amount} ariaLabel={t("converterAmount")}
+                    onChange={setAmount} />
         <select value={from} aria-label={t("converterFrom")}
                 onChange={(e) => setFrom(e.target.value as DisplayCurrency)}>
           {CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
@@ -527,7 +566,7 @@ function useAccountsCategories() {
 }
 
 function TransactionsPage({ month }: { month: string }) {
-  const { t, money } = usePrefs();
+  const { t, money, currency, rates } = usePrefs();
   const { accounts, categories } = useAccountsCategories();
   const [items, setItems] = useState<Transaction[]>([]);
   const [form, setForm] = useState({ kind: "saida", amount: "", date: today(),
@@ -541,11 +580,15 @@ function TransactionsPage({ month }: { month: string }) {
     e.preventDefault();
     setError("");
     try {
+      const account = accounts.find((a) => a.id === (form.account_id || accounts[0]?.id));
+      const amountCents = convertInputCents(
+        toCents(form.amount), currency, account?.currency ?? "PLN", rates?.rates ?? null);
+      if (amountCents === null) throw new Error(t("rateUnavailable"));
       await api("/transactions", { method: "POST", body: JSON.stringify({
         account_id: form.account_id || accounts[0]?.id,
         to_account_id: form.kind === "transferencia" ? form.to_account_id || null : null,
         category_id: form.kind === "transferencia" ? null : form.category_id || null,
-        kind: form.kind, amount_cents: toCents(form.amount),
+        kind: form.kind, amount_cents: amountCents,
         date: form.date, description: form.description,
       })});
       setForm({ ...form, amount: "", description: "" });
@@ -564,8 +607,9 @@ function TransactionsPage({ month }: { month: string }) {
           <option value="entrada">{t("incomeOne")}</option>
           <option value="transferencia">{t("transfer")}</option>
         </select>
-        <input placeholder={t("amountPh")} value={form.amount} required
-               onChange={(e) => setForm({ ...form, amount: e.target.value })} />
+        <MoneyInput placeholder={`${t("amount")} ${t("inCurrency")} ${currency} (${CURRENCY_SYMBOLS[currency]}), ex.: 123,45`}
+                    value={form.amount} required
+                    onChange={(v) => setForm({ ...form, amount: v })} />
         <input type="date" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} />
         <input placeholder={t("description")} value={form.description}
                onChange={(e) => setForm({ ...form, description: e.target.value })} />
@@ -701,11 +745,12 @@ function ImportPage() {
 }
 
 function BudgetsPage({ month }: { month: string }) {
-  const { t, money } = usePrefs();
+  const { t, money, currency, rates } = usePrefs();
   const { categories } = useAccountsCategories();
   const [budgets, setBudgets] = useState<Budget[]>([]);
   const [categoryId, setCategoryId] = useState(0);
   const [limit, setLimit] = useState("");
+  const [error, setError] = useState("");
   const load = () => api<Budget[]>(`/budgets?month=${month}`).then(setBudgets).catch(() => {});
   useEffect(() => { load(); }, [month]);
 
@@ -714,19 +759,26 @@ function BudgetsPage({ month }: { month: string }) {
       <h2>{t("budgetsTitle")}</h2>
       <form className="row-form" onSubmit={async (e) => {
         e.preventDefault();
-        await api("/budgets", { method: "POST", body: JSON.stringify({
-          category_id: categoryId, monthly_limit_cents: toCents(limit) }) });
-        setLimit(""); load();
+        setError("");
+        const limitCents = convertInputCents(
+          toCents(limit), currency, "PLN", rates?.rates ?? null);
+        if (limitCents === null) { setError(t("rateUnavailable")); return; }
+        try {
+          await api("/budgets", { method: "POST", body: JSON.stringify({
+            category_id: categoryId, monthly_limit_cents: limitCents }) });
+          setLimit(""); load();
+        } catch (err) { setError(err instanceof Error ? err.message : "Erro"); }
       }}>
         <select value={categoryId} required onChange={(e) => setCategoryId(Number(e.target.value))}>
           <option value={0}>{t("categoryPh")}</option>
           {categories.filter((c) => c.kind === "saida")
             .map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
         </select>
-        <input placeholder={t("monthlyLimitPh")} value={limit} required
-               onChange={(e) => setLimit(e.target.value)} />
+        <MoneyInput placeholder={`${t("monthlyLimit")} ${t("inCurrency")} ${currency} (${CURRENCY_SYMBOLS[currency]}), ex.: 800,00`}
+                    value={limit} required onChange={setLimit} />
         <button type="submit">{t("saveBudget")}</button>
       </form>
+      {error && <p className="error">{error}</p>}
       {budgets.map((b) => (
         <div key={b.id} className="budget">
           <div className="budget-head">
@@ -825,9 +877,10 @@ function GoalCard({ g, onDelete }: { g: Goal; onDelete: () => void }) {
 }
 
 function GoalsPage() {
-  const { t, money } = usePrefs();
+  const { t, money, currency, rates } = usePrefs();
   const [goals, setGoals] = useState<Goal[]>([]);
   const [form, setForm] = useState({ name: "", target: "", saved: "", deadline: "" });
+  const [error, setError] = useState("");
   const load = () => api<Goal[]>("/goals").then(setGoals).catch(() => {});
   useEffect(() => { load(); }, []);
 
@@ -836,21 +889,38 @@ function GoalsPage() {
       <h2>{t("goals")}</h2>
       <form className="row-form" onSubmit={async (e) => {
         e.preventDefault();
-        await api("/goals", { method: "POST", body: JSON.stringify({
-          name: form.name, target_cents: toCents(form.target),
-          saved_cents: toCents(form.saved), deadline: form.deadline || null }) });
-        setForm({ name: "", target: "", saved: "", deadline: "" }); load();
+        setError("");
+        // Digita na moeda selecionada (ex.: 100.000,00 em BRL aparece
+        // 100 mil em BRL); guardado convertido para PLN pela cotacao.
+        const targetCents = convertInputCents(
+          toCents(form.target), currency, "PLN", rates?.rates ?? null);
+        const savedCents = convertInputCents(
+          toCents(form.saved), currency, "PLN", rates?.rates ?? null);
+        if (targetCents === null || savedCents === null) {
+          setError(t("rateUnavailable")); return;
+        }
+        try {
+          await api("/goals", { method: "POST", body: JSON.stringify({
+            name: form.name, target_cents: targetCents,
+            saved_cents: savedCents, currency: "PLN",
+            deadline: form.deadline || null }) });
+          setForm({ name: "", target: "", saved: "", deadline: "" }); load();
+        } catch (err) { setError(err instanceof Error ? err.message : "Erro"); }
       }}>
         <input placeholder={t("goalNamePh")} value={form.name} required
                onChange={(e) => setForm({ ...form, name: e.target.value })} />
-        <input placeholder={t("goalTargetPh")} value={form.target} required
-               onChange={(e) => setForm({ ...form, target: e.target.value })} />
-        <input placeholder={t("goalSavedPh")} value={form.saved}
-               onChange={(e) => setForm({ ...form, saved: e.target.value })} />
+        <MoneyInput placeholder={`${t("goalTarget")} ${t("inCurrency")} ${currency} (${CURRENCY_SYMBOLS[currency]}), ex.: 100.000,00`}
+                    value={form.target} required
+                    onChange={(v) => setForm({ ...form, target: v })} />
+        <MoneyInput placeholder={`${t("goalSaved")} ${t("inCurrency")} ${currency} (${CURRENCY_SYMBOLS[currency]})`}
+                    value={form.saved}
+                    onChange={(v) => setForm({ ...form, saved: v })} />
         <input type="date" value={form.deadline}
                onChange={(e) => setForm({ ...form, deadline: e.target.value })} />
         <button type="submit">{t("createGoal")}</button>
       </form>
+      <p className="money-note">{t("moneyInputNote").replace("{currency}", currency)}</p>
+      {error && <p className="error">{error}</p>}
       {goals.map((g) => (
         <GoalCard key={g.id} g={g} onDelete={async () => {
           await api(`/goals/${g.id}`, { method: "DELETE" }); load();

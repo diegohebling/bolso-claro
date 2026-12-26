@@ -176,3 +176,4 @@ tr.dup { opacity: 0.5; }
 .pit-year.near { border-left-color: var(--warn); }
 .pit-year.over { border-left-color: var(--danger); }
 .pit-warn { color: var(--warn); font-weight: 600; }
+.money-note { color: var(--muted); font-size: 13px; margin: -6px 0 14px; }
