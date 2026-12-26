@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
-  api, clearToken, convertCents, convertInputCents, CURRENCY_SYMBOLS, download,
+  api, clearToken, convertInputCents, CURRENCY_SYMBOLS, download,
   fmtMoney, getToken, maskMoneyInput, setToken, toCents,
   type Account, type Budget, type Category, type Dashboard,
   type Goal, type ImportItem, type Payslip, type PayslipPreview,
@@ -557,33 +557,30 @@ function SimplePlanSection({ initial }: { initial?: SimplePlan }) {
     if (!initial) api<SimplePlan>("/simple-plan").then(setPlan).catch(() => {});
   }, [initial]);
 
-  // Prefill dos campos na moeda de exibicao, com mascara de moeda.
-  const prefill = (cents: number) => maskMoneyInput(
-    String(Math.round(convertCents(cents, "PLN", currency,
-                                   rates?.rates ?? null) / 100)));
-  useEffect(() => {
-    if (!plan) return;
-    setSalary(plan.manual_net_salary_cents !== null
-      ? prefill(plan.manual_net_salary_cents) : "");
-    setSaved(plan.saved_balance_cents ? prefill(plan.saved_balance_cents) : "");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [plan?.manual_net_salary_cents, plan?.saved_balance_cents, currency]);
-
+  // Sem prefill: os campos comecam vazios (o valor atual ja aparece
+  // nos cards) e limpam sozinhos depois de salvar.
   if (!plan) return null;
 
   const toPln = (value: string) => convertInputCents(
     toCents(value), currency, "PLN", rates?.rates ?? null);
-  const run = async (fn: () => Promise<SimplePlan>) => {
+  const run = async (fn: () => Promise<SimplePlan>): Promise<boolean> => {
     setError("");
-    try { setPlan(await fn()); }
-    catch (err) { setError(err instanceof Error ? err.message : "Erro"); }
+    try { setPlan(await fn()); return true; }
+    catch (err) {
+      setError(err instanceof Error ? err.message : "Erro");
+      return false;
+    }
   };
-  const saveSettings = (netSalary: number | null, savedBalance: number) =>
-    run(() => api<SimplePlan>("/simple-plan/settings", {
+  const saveSettings = async (netSalary: number | null, savedBalance: number,
+                              clear?: "salary" | "saved") => {
+    const ok = await run(() => api<SimplePlan>("/simple-plan/settings", {
       method: "PUT",
       body: JSON.stringify({ net_salary_cents: netSalary,
                              saved_balance_cents: savedBalance }),
     }));
+    if (ok && clear === "salary") setSalary("");
+    if (ok && clear === "saved") setSaved("");
+  };
 
   return (
     <div className="simple-plan">
@@ -615,7 +612,7 @@ function SimplePlanSection({ initial }: { initial?: SimplePlan }) {
         e.preventDefault();
         const cents = toPln(salary);
         if (cents === null) { setError(t("rateUnavailable")); return; }
-        saveSettings(cents, plan.saved_balance_cents);
+        saveSettings(cents, plan.saved_balance_cents, "salary");
       }}>
         <MoneyInput placeholder={`${t("simpleSalaryEdit")} ${t("inCurrency")} ${currency} (${CURRENCY_SYMBOLS[currency]})`}
                     value={salary} onChange={setSalary} />
@@ -664,7 +661,7 @@ function SimplePlanSection({ initial }: { initial?: SimplePlan }) {
         e.preventDefault();
         const cents = toPln(saved);
         if (cents === null) { setError(t("rateUnavailable")); return; }
-        saveSettings(plan.manual_net_salary_cents, cents);
+        saveSettings(plan.manual_net_salary_cents, cents, "saved");
       }}>
         <MoneyInput placeholder={`${t("simpleSavedEdit")} ${t("inCurrency")} ${currency} (${CURRENCY_SYMBOLS[currency]})`}
                     value={saved} onChange={setSaved} />
@@ -680,6 +677,9 @@ function SimplePlanSection({ initial }: { initial?: SimplePlan }) {
             <span>{money(g.saved_cents, g.currency)} {t("of")}{" "}
               {money(g.target_cents, g.currency)} ({g.progress_percent}%)</span>
           </div>
+          {g.account_saved_cents > 0 && (
+            <div className="muted">{t("simpleGoalIncludesAccount")
+              .replace("{amount}", money(g.account_saved_cents, g.currency))}</div>)}
           <div className="bar-track">
             <div className="bar-fill"
                  style={{ width: `${Math.min(g.progress_percent, 100)}%` }} />
@@ -1002,7 +1002,10 @@ function GoalCard({ g, onDelete }: { g: Goal; onDelete: () => void }) {
       <div className="bar-track">
         <div className="bar-fill" style={{ width: `${Math.min(g.progress_percent, 100)}%` }} />
       </div>
-      <p>{t("remaining")} {money(g.remaining_cents, g.currency)}</p>
+      <p>{t("remaining")} {money(g.remaining_cents, g.currency)}
+        {g.account_saved_cents > 0 && (
+          <> · {t("simpleGoalIncludesAccount")
+            .replace("{amount}", money(g.account_saved_cents, g.currency))}</>)}</p>
       <div className="goal-slider">
         <label htmlFor={`goal-months-${g.id}`}>
           {t("sliderTitle")}{" "}

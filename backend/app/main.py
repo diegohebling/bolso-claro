@@ -485,6 +485,21 @@ def _simple_settings(db: DBSession, user: User) -> SimpleSettings:
     return settings
 
 
+def _account_shares(goals: list[Goal], saved_balance_cents: int) -> dict[int, int]:
+    """Distribui o guardado em conta entre as metas, em ordem, sem
+    contar o mesmo dinheiro duas vezes: cada meta recebe no maximo o
+    que falta para ela (alvo menos o ja guardado nela), e o restante
+    segue para a proxima meta."""
+    shares: dict[int, int] = {}
+    available = max(saved_balance_cents, 0)
+    for goal in goals:
+        need = max(goal.target_cents - goal.saved_cents, 0)
+        share = min(need, available)
+        shares[goal.id] = share
+        available -= share
+    return shares
+
+
 def simple_plan(db: DBSession, user: User, today: date | None = None) -> dict:
     """Visao limpa do mes: salario liquido, despesas fixas, sobra
     automatica, guardado em conta (manual) e metas reprogramadas
@@ -509,13 +524,18 @@ def simple_plan(db: DBSession, user: User, today: date | None = None) -> dict:
 
     goals = db.scalars(select(Goal).where(Goal.user_id == user.id)
                        .order_by(Goal.id)).all()
-    active = [g for g in goals if g.target_cents > g.saved_cents]
+    # O guardado em conta entra no progresso da meta (sem duplicar
+    # entre metas): efetivo = guardado na meta + parte da conta.
+    shares = _account_shares(goals, settings.saved_balance_cents)
+    effective = {g.id: g.saved_cents + shares.get(g.id, 0) for g in goals}
+    active = [g for g in goals if g.target_cents > effective[g.id]]
     # Sobra dividida igualmente entre as metas ativas; com uma meta
     # so, ela recebe a sobra inteira.
     allocation = leftover // len(active) if active and leftover > 0 else 0
     goal_rows = []
     for goal in goals:
-        remaining = max(goal.target_cents - goal.saved_cents, 0)
+        saved = effective[goal.id]
+        remaining = max(goal.target_cents - saved, 0)
         months = estimated = None
         if remaining == 0:
             months, estimated = 0, today
@@ -525,10 +545,12 @@ def simple_plan(db: DBSession, user: User, today: date | None = None) -> dict:
         goal_rows.append({
             "id": goal.id, "name": goal.name,
             "target_cents": goal.target_cents,
-            "saved_cents": goal.saved_cents,
+            "saved_cents": saved,
+            "goal_saved_cents": goal.saved_cents,
+            "account_saved_cents": shares.get(goal.id, 0),
             "remaining_cents": remaining,
             "currency": goal.currency,
-            "progress_percent": round(goal.saved_cents / goal.target_cents * 100, 1)
+            "progress_percent": min(round(saved / goal.target_cents * 100, 1), 100.0)
                                 if goal.target_cents else 0,
             "monthly_allocation_cents": allocation if remaining else 0,
             "months_to_goal": months,
@@ -855,7 +877,11 @@ def goal_out(goal: Goal, pace: dict | None = None, today: date | None = None):
     today = today or date.today()
     pace = pace or {"months_sampled": 0, "avg_income_cents": None,
                     "avg_expense_cents": None, "monthly_net_cents": None}
-    remaining = max(goal.target_cents - goal.saved_cents, 0)
+    # Guardado efetivo: o da meta mais a parte do guardado em conta
+    # (distribuida entre as metas em goals_pace, sem duplicar).
+    account_saved = (pace.get("account_saved_cents") or {}).get(goal.id, 0)
+    saved = goal.saved_cents + account_saved
+    remaining = max(goal.target_cents - saved, 0)
     monthly_needed = None
     months_left = None
     if goal.deadline and remaining:
@@ -872,19 +898,21 @@ def goal_out(goal: Goal, pace: dict | None = None, today: date | None = None):
     if remaining == 0:
         estimated_date = today
         months_to_goal = 0
-        projected_year_end = goal.saved_cents
+        projected_year_end = saved
     elif net is not None:
-        projected_year_end = max(goal.saved_cents + net * months_to_year_end, 0)
+        projected_year_end = max(saved + net * months_to_year_end, 0)
         if net > 0:
             months_to_goal = math.ceil(remaining / net)
             estimated_date = _add_months(today, months_to_goal)
 
     return {
         "id": goal.id, "name": goal.name, "target_cents": goal.target_cents,
-        "saved_cents": goal.saved_cents, "remaining_cents": remaining,
+        "saved_cents": saved, "goal_saved_cents": goal.saved_cents,
+        "account_saved_cents": account_saved,
+        "remaining_cents": remaining,
         "deadline": goal.deadline.isoformat() if goal.deadline else None,
         "currency": goal.currency,
-        "progress_percent": round(goal.saved_cents / goal.target_cents * 100, 1)
+        "progress_percent": min(round(saved / goal.target_cents * 100, 1), 100.0)
                             if goal.target_cents else 0,
         "months_left": months_left,
         "monthly_needed_cents": monthly_needed,
@@ -912,14 +940,21 @@ def goals_pace(db: DBSession, user: User) -> dict:
         SimpleSettings.user_id == user.id))
     has_fixed = db.scalar(select(FixedExpense.id).where(
         FixedExpense.user_id == user.id)) is not None
-    if has_fixed or (settings is not None
+    saved_balance = settings.saved_balance_cents if settings is not None else 0
+    goals = db.scalars(select(Goal).where(Goal.user_id == user.id)
+                       .order_by(Goal.id)).all()
+    shares = _account_shares(goals, saved_balance)
+    if has_fixed or saved_balance > 0 or (settings is not None
                      and settings.net_salary_cents is not None):
         plan = simple_plan(db, user)
         return {"months_sampled": 0,
                 "avg_income_cents": plan["net_salary_cents"],
                 "avg_expense_cents": plan["fixed_total_cents"],
-                "monthly_net_cents": plan["leftover_cents"]}
-    return monthly_pace(db, user)
+                "monthly_net_cents": plan["leftover_cents"],
+                "account_saved_cents": shares}
+    pace = monthly_pace(db, user)
+    pace["account_saved_cents"] = shares
+    return pace
 
 
 @app.get("/goals")

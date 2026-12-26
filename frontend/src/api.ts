@@ -165,6 +165,7 @@ export interface FixedExpense {
 }
 export interface SimpleGoal {
   id: number; name: string; target_cents: number; saved_cents: number;
+  goal_saved_cents: number; account_saved_cents: number;
   remaining_cents: number; currency: string; progress_percent: number;
   monthly_allocation_cents: number; months_to_goal: number | null;
   estimated_date: string | null;
@@ -199,6 +200,7 @@ export interface Budget {
 }
 export interface Goal {
   id: number; name: string; target_cents: number; saved_cents: number;
+  goal_saved_cents: number; account_saved_cents: number;
   remaining_cents: number; deadline: string | null; currency: string;
   progress_percent: number; months_left: number | null; monthly_needed_cents: number | null;
   pace_months_sampled: number; avg_income_cents: number | null;

@@ -728,24 +728,47 @@ def test_area_simples_sobra_e_metas_reprogramadas(client):
             "name": name, "amount_cents": cents}).json()
     assert plan["fixed_total_cents"] == 383000
     assert plan["leftover_cents"] == 387000  # sobra automatica
-    # Meta de 38.700 com sobra de 3.870/mes: 10 meses.
+    # Meta de 38.700: o guardado em conta (5.000) entra no progresso,
+    # faltam 33.700 e, com sobra de 3.870/mes, sao 9 meses.
     client.post("/goals", headers=h, json={
         "name": "Carro", "target_cents": 3870000, "saved_cents": 0})
     plan = client.get("/simple-plan", headers=h).json()
     goal = plan["goals"][0]
+    assert goal["account_saved_cents"] == 500000
+    assert goal["saved_cents"] == 500000
+    assert goal["remaining_cents"] == 3370000
+    assert goal["progress_percent"] == round(500000 / 3870000 * 100, 1)
     assert goal["monthly_allocation_cents"] == 387000
-    assert goal["months_to_goal"] == 10
+    assert goal["months_to_goal"] == 9
     assert goal["estimated_date"] is not None
-    # Aba de objetivos usa a mesma sobra como ritmo.
+    # Aba de objetivos usa a mesma sobra e o mesmo guardado.
     goals = client.get("/goals", headers=h).json()
+    assert goals[0]["saved_cents"] == 500000
+    assert goals[0]["account_saved_cents"] == 500000
+    assert goals[0]["remaining_cents"] == 3370000
+    assert goals[0]["progress_percent"] == goal["progress_percent"]
     assert goals[0]["monthly_net_cents"] == 387000
-    assert goals[0]["months_to_goal_at_pace"] == 10
-    # Segunda meta ativa divide a sobra e reprograma as duas.
+    assert goals[0]["months_to_goal_at_pace"] == 9
+    # Segunda meta ativa divide a sobra e reprograma as duas; o
+    # guardado em conta nao conta duas vezes (fica na primeira).
     client.post("/goals", headers=h, json={
         "name": "Reserva", "target_cents": 1935000, "saved_cents": 0})
     plan = client.get("/simple-plan", headers=h).json()
+    assert [g["account_saved_cents"] for g in plan["goals"]] == [500000, 0]
     assert [g["monthly_allocation_cents"] for g in plan["goals"]] == [193500, 193500]
-    assert plan["goals"][0]["months_to_goal"] == 20
+    assert plan["goals"][0]["months_to_goal"] == 18  # 33.700 / 1.935
+    assert plan["goals"][1]["months_to_goal"] == 10  # 19.350 / 1.935
+    # Mudar o guardado em conta reprograma na hora: 38.700 guardados
+    # completam a primeira meta e sobram 5.000 para a segunda.
+    plan = client.put("/simple-plan/settings", headers=h, json={
+        "net_salary_cents": 770000, "saved_balance_cents": 3870000}).json()
+    assert plan["goals"][0]["remaining_cents"] == 0
+    assert plan["goals"][0]["progress_percent"] == 100.0
+    assert plan["goals"][0]["months_to_goal"] == 0
+    assert plan["goals"][1]["account_saved_cents"] == 0
+    # Volta ao guardado original para o resto do teste.
+    client.put("/simple-plan/settings", headers=h, json={
+        "net_salary_cents": 770000, "saved_balance_cents": 500000})
     # Excluir uma fixa aumenta a sobra na hora.
     diesel = [f for f in plan["fixed_expenses"] if f["name"] == "Diesel"][0]
     plan = client.delete(f"/fixed-expenses/{diesel['id']}", headers=h).json()
@@ -775,3 +798,25 @@ def test_area_simples_salario_do_holerite(client):
     assert plan["net_salary_month"] == "2026-11"
     assert plan["net_salary_cents"] == 776402
     assert plan["leftover_cents"] == 776402
+
+
+def test_guardado_em_conta_sozinho_reprograma_meta(client):
+    # So o guardado em conta, sem salario manual nem fixa: a meta ja
+    # puxa o valor, com porcentagem e restante recalculados.
+    r = client.post("/auth/register", json={
+        "email": "guardado-sozinho@teste.pl", "password": "senha-forte-1"})
+    h = {"Authorization": f"Bearer {r.json()['token']}"}
+    client.post("/goals", headers=h, json={
+        "name": "Carro", "target_cents": 1000000, "saved_cents": 100000})
+    plan = client.put("/simple-plan/settings", headers=h, json={
+        "net_salary_cents": None, "saved_balance_cents": 400000}).json()
+    goal = plan["goals"][0]
+    assert goal["goal_saved_cents"] == 100000
+    assert goal["account_saved_cents"] == 400000
+    assert goal["saved_cents"] == 500000
+    assert goal["remaining_cents"] == 500000
+    assert goal["progress_percent"] == 50.0
+    goals = client.get("/goals", headers=h).json()
+    assert goals[0]["saved_cents"] == 500000
+    assert goals[0]["progress_percent"] == 50.0
+    assert goals[0]["remaining_cents"] == 500000
