@@ -3,7 +3,7 @@ import {
   api, clearToken, download, fmtMoney, getToken, setToken, toCents,
   type Account, type Budget, type Category, type Dashboard,
   type Goal, type ImportItem, type Payslip, type PayslipPreview,
-  type Rates, type Transaction,
+  type PitTracking, type Rates, type Transaction,
 } from "./api";
 import {
   CURRENCIES, LANGS, localeOf, translator,
@@ -403,6 +403,63 @@ function PayslipChart({ gross, net, taxes, totalDeductions, currency }: {
   );
 }
 
+function PitTracker({ pit }: { pit?: PitTracking | null }) {
+  const { t, money, lang } = usePrefs();
+  const [fetched, setFetched] = useState<PitTracking | null>(null);
+  useEffect(() => {
+    if (pit !== undefined) return;
+    api<Dashboard>(`/dashboard?month=${thisMonth()}`)
+      .then((d) => setFetched(d.pit)).catch(() => {});
+  }, [pit]);
+  const data = pit !== undefined ? pit : fetched;
+  if (!data?.years.length) return null;
+  const fmtMonth = (m: string) => new Date(`${m}-02T00:00:00`)
+    .toLocaleDateString(localeOf(lang), { month: "long", year: "numeric" });
+  return (
+    <div className="pit-tracker">
+      <h2>{t("pitTitle")}</h2>
+      <p className="muted">{t("pitText")}</p>
+      {[...data.years].reverse().map((y) => (
+        <div key={y.year} className={`budget pit-year ${y.status}`}>
+          <div className="budget-head">
+            <strong>{y.year}</strong>
+            <span>{y.months_count} {t("pitMonths")}</span>
+          </div>
+          <p className={y.status === "over" ? "error" : y.status === "near" ? "pit-warn" : "ok"}>
+            {y.status === "over" ? t("pitOver")
+              : y.status === "near" ? t("pitNear") : t("pitOk")}
+          </p>
+          <div className="bar-track pit-bar" role="img"
+               aria-label={`${t("pitAccumulated")} ${money(y.accumulated_cents, "PLN")} / ${money(y.limit_cents, "PLN")} (${y.percent}%)`}>
+            <div className={`bar-fill ${y.status === "over" ? "over" : y.status === "near" ? "warn" : ""}`}
+                 style={{ width: `${Math.min(y.percent, 100)}%` }} />
+          </div>
+          <div className="cards">
+            <div className="card"><span>{t("pitAccumulated")}</span>
+              <strong>{money(y.accumulated_cents, "PLN")}</strong>
+              <div className="muted">{y.percent}% · {t("pitLimit")} {money(y.limit_cents, "PLN")}</div></div>
+            <div className="card"><span>{y.excess_cents > 0 ? t("pitExcess") : t("pitRemaining")}</span>
+              <strong className={y.excess_cents > 0 ? "neg" : ""}>
+                {money(y.excess_cents > 0 ? y.excess_cents : y.remaining_cents, "PLN")}</strong></div>
+            <div className="card"><span>{t("pitAvgBase")}</span>
+              <strong>{money(y.avg_base_cents, "PLN")}</strong></div>
+            <div className="card"><span>{t("pitProjected")}</span>
+              <strong>{money(y.projected_year_end_cents, "PLN")}</strong></div>
+            <div className="card"><span>{t("pitExtraCost")}</span>
+              <strong className={y.extra_cost_cents > 0 ? "neg" : ""}>
+                {money(y.extra_cost_cents, "PLN")}</strong>
+              <div className="muted">{t("pitProjectedExtra")}: {money(y.projected_extra_cost_cents, "PLN")}</div></div>
+          </div>
+          <p>{y.crossing_month
+            ? <>{t("pitCrossing")} <strong>{fmtMonth(y.crossing_month)}</strong>.</>
+            : t("pitCrossingNone")}</p>
+          <p className="muted">{t("pitNote")}</p>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function DashboardPage({ month }: { month: string }) {
   const { t, money, lang } = usePrefs();
   const [data, setData] = useState<Dashboard | null>(null);
@@ -446,6 +503,7 @@ function DashboardPage({ month }: { month: string }) {
           ))}
         </div>
       ) : <p>{t("monthlyNetNone")}</p>}
+      <PitTracker pit={data.pit} />
       <h2>{t("byCategory")}</h2>
       {data.by_category.length
         ? <Bars items={data.by_category.map((c) => ({ label: c.category, value: c.amount_cents }))} />
@@ -944,6 +1002,7 @@ function PayslipPage() {
             {t("payslipSave")}</button>
         </div>
       )}
+      <PitTracker key={history.length} />
       <h2>{t("payslipHistory")}</h2>
       {history.map((p) => (
         <div key={p.id} className="budget">

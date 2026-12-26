@@ -167,3 +167,12 @@ tr.dup { opacity: 0.5; }
 .chart-legend .dot.net { background: #1a7f4b; }
 .chart-legend .dot.tax { background: #b3261e; }
 .chart-legend .dot.other { background: var(--warn); }
+
+/* Acompanhamento do limite do PIT. */
+.pit-tracker .pit-bar { height: 16px; margin: 10px 0 14px; }
+.pit-tracker .bar-fill { background: var(--teal); }
+.pit-tracker .bar-fill.warn { background: var(--warn); }
+.pit-tracker .bar-fill.over { background: var(--danger); }
+.pit-year.near { border-left-color: var(--warn); }
+.pit-year.over { border-left-color: var(--danger); }
+.pit-warn { color: var(--warn); font-weight: 600; }

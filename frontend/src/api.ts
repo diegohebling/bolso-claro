@@ -110,9 +110,23 @@ export interface PayslipPreview {
   earnings: PayslipEarning[];
   warnings: string[]; already_saved: boolean;
 }
+export interface PitYear {
+  year: number; currency: string; limit_cents: number;
+  accumulated_cents: number; remaining_cents: number; excess_cents: number;
+  percent: number; status: "ok" | "near" | "over";
+  months: { month: string; gross_cents: number; zus_cents: number;
+            zus_estimated: boolean; costs_cents: number; base_cents: number;
+            accumulated_cents: number }[];
+  months_count: number; avg_base_cents: number; last_month: string;
+  projected_year_end_cents: number; projected_excess_cents: number;
+  extra_cost_cents: number; projected_extra_cost_cents: number;
+  crossing_month: string | null; crossing_within_year: boolean;
+}
+export interface PitTracking { limit_cents: number; years: PitYear[] }
 export interface Dashboard {
   month: string;
   monthly_net: { month: string; net_cents: number; currency: string }[];
+  pit: PitTracking;
   income_cents: number; expense_cents: number; result_cents: number;
   projected_expense_cents: number; projected_result_cents: number;
   daily_average_expense_cents: number; savings_rate_percent: number | null;

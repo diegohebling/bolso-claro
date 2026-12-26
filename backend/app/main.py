@@ -24,6 +24,7 @@ from .models import (Account, Budget, Category, CategoryRule, Goal, Payslip,
                      Session, Transaction, User)
 from .parser import dedupe_hash, parse_pdf
 from .payslip import parse_payslip_pdf
+from .pit import pit_tracking
 from .rates import get_rates
 from .reports import build_pdf, build_xlsx
 from .security import hash_password, hash_token, new_token, verify_password
@@ -605,6 +606,8 @@ def dashboard(month: str = Query(default_factory=lambda: date.today().strftime("
         "month": month,
         "monthly_net": [{"month": p.month, "net_cents": p.net_cents,
                          "currency": p.currency} for p in payslips],
+        # Base do PIT acumulada no ano vs limite de 120.000 zl (faixa 32%).
+        "pit": pit_tracking(payslips),
         "income_cents": income,
         "expense_cents": expense,
         "result_cents": income - expense,

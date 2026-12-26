@@ -617,3 +617,91 @@ def test_dedupe_contas_existentes_sem_perder_lancamentos():
     tx = db.scalar(select(Transaction))
     assert tx.account_id == keep_id and tx.amount_cents == 5000
     db.close()
+
+
+def _save_payslip(client, headers, account_id, month, gross, zus=None):
+    deductions = []
+    if zus is not None:
+        deductions.append({"label": "ZUS", "kind": "previdencia",
+                           "amount_cents": zus})
+    net = gross - (zus or 0) - 100000
+    r = client.post("/payslips", headers=headers, json={
+        "month": month, "currency": "PLN", "gross_cents": gross,
+        "net_cents": net, "account_id": account_id,
+        "deductions": deductions})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_pit_base_acumulada_e_projecao(client):
+    # Numeros do Diego (set-nov/2026): base = bruto - ZUS - 250 zl.
+    r = client.post("/auth/register", json={"email": "pit@teste.pl",
+                                            "password": "senha-forte-7"})
+    headers = {"Authorization": f"Bearer {r.json()['token']}"}
+    account = client.get("/accounts", headers=headers).json()[0]
+    _save_payslip(client, headers, account["id"], "2026-09", 1097418, 150446)
+    _save_payslip(client, headers, account["id"], "2026-10", 1185299, 162523)
+    _save_payslip(client, headers, account["id"], "2026-11", 1189299, 163053)
+    dash = client.get("/dashboard?month=2026-11", headers=headers).json()
+    pit = dash["pit"]
+    assert pit["limit_cents"] == 12000000
+    year = pit["years"][0]
+    bases = [m["base_cents"] for m in year["months"]]
+    assert bases == [921972, 997776, 1001246]
+    assert year["accumulated_cents"] == sum(bases)
+    assert year["status"] == "ok"
+    assert year["remaining_cents"] == 12000000 - sum(bases)
+    assert year["extra_cost_cents"] == 0
+    # Ritmo medio cruza bem depois de 2026.
+    assert year["crossing_month"] > "2026-12"
+    assert year["crossing_within_year"] is False
+    assert year["projected_year_end_cents"] == (
+        year["accumulated_cents"] + year["avg_base_cents"])
+
+
+def test_pit_cruza_limite_com_15000_e_avisa(client):
+    # Vaga de 15.000 zl brutos: base ~12.694/mes, cruza no 10o mes.
+    r = client.post("/auth/register", json={"email": "pit15@teste.pl",
+                                            "password": "senha-forte-8"})
+    headers = {"Authorization": f"Bearer {r.json()['token']}"}
+    account = client.get("/accounts", headers=headers).json()[0]
+    for mon in range(1, 10):
+        _save_payslip(client, headers, account["id"],
+                      f"2027-{mon:02d}", 1500000, 205650)
+    dash = client.get("/dashboard?month=2027-09", headers=headers).json()
+    year = dash["pit"]["years"][0]
+    assert year["months"][0]["base_cents"] == 1269350
+    assert year["accumulated_cents"] == 9 * 1269350
+    assert year["status"] == "near"  # >80% e cruza no mes seguinte
+    assert year["crossing_month"] == "2027-10"
+    assert year["crossing_within_year"] is True
+    assert year["projected_excess_cents"] > 0
+    assert year["projected_extra_cost_cents"] == round(
+        year["projected_excess_cents"] * 0.20)
+
+    # Decimo mes: passa do limite, custo extra = 20% do excedente.
+    _save_payslip(client, headers, account["id"], "2027-10", 1500000, 205650)
+    dash = client.get("/dashboard?month=2027-10", headers=headers).json()
+    year = dash["pit"]["years"][0]
+    assert year["status"] == "over"
+    assert year["excess_cents"] == 10 * 1269350 - 12000000
+    assert year["extra_cost_cents"] == round(year["excess_cents"] * 0.20)
+    assert year["crossing_month"] == "2027-10"
+
+
+def test_pit_sem_rubricas_estima_zus_e_ignora_outra_moeda(client):
+    r = client.post("/auth/register", json={"email": "pit-est@teste.pl",
+                                            "password": "senha-forte-9"})
+    headers = {"Authorization": f"Bearer {r.json()['token']}"}
+    account = client.get("/accounts", headers=headers).json()[0]
+    _save_payslip(client, headers, account["id"], "2026-11", 1189299)
+    client.post("/payslips", headers=headers, json={
+        "month": "2026-10", "currency": "BRL", "gross_cents": 500000,
+        "net_cents": 380000, "account_id": account["id"], "deductions": []})
+    dash = client.get("/dashboard?month=2026-11", headers=headers).json()
+    year = dash["pit"]["years"][0]
+    assert year["months_count"] == 1  # BRL fora do PIT
+    month = year["months"][0]
+    assert month["zus_estimated"] is True
+    assert month["zus_cents"] == round(1189299 * 0.1371)
+    assert month["base_cents"] == 1189299 - month["zus_cents"] - 25000
