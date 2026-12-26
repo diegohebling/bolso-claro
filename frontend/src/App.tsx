@@ -11,7 +11,9 @@ import {
   type DisplayCurrency, type Lang, type TKey,
 } from "./i18n";
 
+type Theme = "light" | "dark";
 interface Prefs {
+  theme: Theme; setTheme: (th: Theme) => void;
   lang: Lang; setLang: (l: Lang) => void;
   currency: DisplayCurrency; setCurrency: (c: DisplayCurrency) => void;
   rates: Rates | null;
@@ -68,7 +70,7 @@ function MoneyInput({ value, onChange, placeholder, required, ariaLabel }: {
 }
 
 function Selectors() {
-  const { lang, setLang, currency, setCurrency, rates, t } = usePrefs();
+  const { lang, setLang, currency, setCurrency, rates, t, theme, setTheme } = usePrefs();
   return (
     <div className="selectors">
       <label>{t("language")}
@@ -81,6 +83,18 @@ function Selectors() {
                 onChange={(e) => setCurrency(e.target.value as DisplayCurrency)}>
           {CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
         </select>
+      </label>
+      <label>{t("theme")}
+        <button type="button" className="theme-toggle"
+                aria-label={t("theme")} aria-pressed={theme === "dark"}
+                onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
+          {theme === "dark" ? (
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+          ) : (
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+          )}
+          <span>{theme === "dark" ? t("lightMode") : t("darkMode")}</span>
+        </button>
       </label>
       <span className="rate-note">
         {rates
@@ -101,6 +115,20 @@ export default function App() {
     stored("bolso_lang", ["pt", "en", "pl", "ru"], "pt"));
   const [currency, setCurrencyState] = useState<DisplayCurrency>(() =>
     stored("bolso_currency", CURRENCIES, "BRL"));
+  const [theme, setThemeState] = useState<Theme>(() =>
+    stored("bolso_theme", ["light", "dark"],
+           typeof window !== "undefined" &&
+           window.matchMedia?.("(prefers-color-scheme: dark)").matches
+             ? "dark" : "light"));
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", theme === "dark" ? "#0b1620" : "#0d2536");
+  }, [theme]);
+  const setTheme = (th: Theme) => {
+    setThemeState(th);
+    try { localStorage.setItem("bolso_theme", th); } catch { /* webview */ }
+  };
   const [rates, setRates] = useState<Rates | null>(null);
   const refreshRates = () => { api<Rates>("/rates").then(setRates).catch(() => {}); };
   useEffect(refreshRates, []);
@@ -113,6 +141,7 @@ export default function App() {
     try { localStorage.setItem("bolso_currency", c); } catch { /* webview */ }
   };
   const prefs: Prefs = {
+    theme, setTheme,
     lang, setLang, currency, setCurrency, rates, refreshRates,
     t: translator(lang),
     money: (cents, from = "PLN") =>
@@ -124,6 +153,15 @@ export default function App() {
     </PrefsCtx.Provider>
   );
 }
+
+const NAV_ICONS: Record<Page, JSX.Element> = {
+  dashboard: (<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="8" height="10" rx="2"/><rect x="13" y="3" width="8" height="6" rx="2"/><rect x="13" y="11" width="8" height="10" rx="2"/><rect x="3" y="15" width="8" height="6" rx="2"/></svg>),
+  lancamentos: (<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>),
+  importar: (<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 21h16"/></svg>),
+  holerite: (<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2h12v20l-2-1.5L14 22l-2-1.5L10 22l-2-1.5L6 22z"/><path d="M9 7h6M9 11h6M9 15h4"/></svg>),
+  orcamentos: (<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-8M22 20H2"/></svg>),
+  objetivos: (<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.2"/></svg>),
+};
 
 function Shell() {
   const { t } = usePrefs();
@@ -161,7 +199,7 @@ function Shell() {
            ["objetivos", t("goals")]] as [Page, string][]).map(
           ([p, label]) => (
             <button key={p} className={page === p ? "active" : ""} onClick={() => setPage(p)}>
-              {label}
+              {NAV_ICONS[p]}<span>{label}</span>
             </button>
           ))}
       </nav>
@@ -298,7 +336,11 @@ function Login({ onDone }: { onDone: () => void }) {
   }
 
   return (
+    <div className="login-wrap">
     <div className="login">
+      <div className="login-logo" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><path d="M4 8a3 3 0 0 1 3-3h11a2 2 0 0 1 2 2v1"/><path d="M3 8h16a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="16.5" cy="13.5" r="1.3"/></svg>
+      </div>
       <h1>Bolso Claro</h1>
       <p>{t("tagline")}</p>
       <Selectors />
@@ -327,6 +369,7 @@ function Login({ onDone }: { onDone: () => void }) {
               onClick={() => { setRegister(!register); setError(""); setStatus(""); }}>
         {register ? t("haveAccount") : t("createNew")}
       </button>
+    </div>
     </div>
   );
 }

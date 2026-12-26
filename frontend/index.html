@@ -3,7 +3,18 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0d2536" />
     <title>Bolso Claro — suas finanças claras</title>
+    <script>
+      // Tema antes da primeira pintura, sem piscar: escolha salva ou a do aparelho.
+      try {
+        var th = localStorage.getItem("bolso_theme");
+        if (th !== "light" && th !== "dark") {
+          th = window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+        }
+        document.documentElement.dataset.theme = th;
+      } catch (e) { document.documentElement.dataset.theme = "light"; }
+    </script>
   </head>
   <body>
     <div id="root"></div>
